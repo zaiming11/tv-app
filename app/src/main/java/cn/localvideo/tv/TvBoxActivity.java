@@ -3,6 +3,7 @@ package cn.localvideo.tv;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.ActivityNotFoundException;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -33,16 +34,18 @@ public final class TvBoxActivity extends Activity {
     private final TextView[] tabs=new TextView[MENU.length];
     private final ArrayDeque<Screen> back=new ArrayDeque<>();
     private final TabState[] savedTabs=new TabState[5];
+    private static final String[] SETTINGS_GROUPS={"选择片源资源","直播源管理","导入与站点","应用更新","网盘登录"};
+    private static final int CLOUD_GROUP=4;
+    private final TabState[] settingsBranches=new TabState[SETTINGS_GROUPS.length];
     private Runnable restartPending;
     private int drawing;
     private final ExecutorService io=Executors.newFixedThreadPool(2);
-    private ListView list;private TextView heading,subtitle;private LinearLayout column;private TvHomeView deck;private Screen screen;private BaseAdapter adapter;
+    private ListView list;private TextView heading,subtitle;private LinearLayout splitRows;private TvSectionRail settingsRail;private TvHomeView deck;private Screen screen;private BaseAdapter adapter;
     private int nav,generation;private Future<?> pending;private SharedPreferences prefs;private TvEngine engine;
     private TvSources.Loaded rootConfig,activeConfig;private Site site;private String rootLocator="",activeLocator="";
     private History localHistory,onlineHistory;private Runnable nextEpisode;
-    private static final String DEFAULT_LIVE_URL="https://live.hacks.tools/tv/iptv4.txt";
-    private Link liveSource;
-    private static final int LIVE_PAGE_SIZE=48;
+    private ArrayList<TvLive.Feed> liveFeeds,bundledLiveFeeds;
+    static final String TV_PREFS="tvbox", LAST_LIVE="lastLiveChannel";
     private TvCatalog catalog;private TvUpdates updates;private TvUpdates.Release release;private boolean checkedUpdates,downloaded;private Future<?> automatic;private String resourceName="",activeName="";
 
     private static final class Entry {
@@ -51,7 +54,7 @@ public final class TvBoxActivity extends Activity {
         Entry(String s,String n,String d,Runnable a,Media art){symbol=s;name=n;detail=d;action=a;this.art=art;}
     }
     private static final class Screen {
-        final String title,subtitle;final ArrayList<Entry> rows;int selected,listAnchor=-1,listTop;TvHomeView.Model home;TvHomeView.Position position;boolean historyPage,livePage;Set<String> markedHistory;Runnable refresh;
+        final String title,subtitle;final ArrayList<Entry> rows;int selected,listAnchor=-1,listTop;TvHomeView.Model home;TvHomeView.Position position;boolean historyPage,searchWorkspace,wideSearch,railFocus;int settingsGroup=-1;Set<String> markedHistory;Runnable refresh;
         Screen(String t,String d,Entry... rows){this(t,d,new ArrayList<>(Arrays.asList(rows)));}
         Screen(String t,String d,ArrayList<Entry> rows){title=t;subtitle=d;this.rows=rows;}
     }
@@ -66,9 +69,9 @@ public final class TvBoxActivity extends Activity {
     private static Entry film(String n,String d,Runnable a){return new Entry("▶",n,d,a);}
 
     @Override public void onCreate(Bundle state){
-        super.onCreate(state);fullscreen(this);prefs=getSharedPreferences("tvbox",0);engine=new TvEngine(this);localHistory=new History(this);onlineHistory=new History(this,true);
+        super.onCreate(state);fullscreen(this);prefs=getSharedPreferences(TV_PREFS,0);engine=new TvEngine(this);localHistory=new History(this);onlineHistory=new History(this,true);
         rootLocator=prefs.getString("root","");activeLocator=prefs.getString("active",rootLocator);
-        catalog=new TvCatalog(this);liveSource=readLiveSource();updates=new TvUpdates(this);resourceName=prefs.getString("resourceName","");activeName=prefs.getString("activeName","");
+        catalog=new TvCatalog(this);bundledLiveFeeds=TvLiveCatalog.bundled(this);liveFeeds=TvLive.read(prefs,bundledLiveFeeds);updates=new TvUpdates(this);resourceName=prefs.getString("resourceName","");activeName=prefs.getString("activeName","");
         if(rootLocator.isEmpty()){ArrayList<TvCatalog.Item> available=catalog.items();if(!available.isEmpty()){TvCatalog.Item item=available.get(0);rootLocator=activeLocator=item.url;resourceName=activeName=item.name;}}
         LinearLayout page=new LinearLayout(this);page.setOrientation(1);page.setBackgroundColor(BG);pad(page,30,17);setContentView(page);
         LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);page.addView(top,-1,dp(this,52));
@@ -85,12 +88,19 @@ public final class TvBoxActivity extends Activity {
                 if(k==KeyEvent.KEYCODE_DPAD_DOWN){if(e.getRepeatCount()==0){if(nav!=j)enter(j,true);else focusRows();}return true;}return k==KeyEvent.KEYCODE_DPAD_UP;});
         }
         FrameLayout content=new FrameLayout(this);LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,0,1);cp.topMargin=dp(this,12);page.addView(content,cp);
-        column=new LinearLayout(this);column.setOrientation(1);content.addView(column,new FrameLayout.LayoutParams(-1,-1));deck=new TvHomeView(this);deck.setVisibility(View.GONE);content.addView(deck,new FrameLayout.LayoutParams(-1,-1));
+        splitRows=new LinearLayout(this);content.addView(splitRows,new FrameLayout.LayoutParams(-1,-1));
+        settingsRail=new TvSectionRail(this,"配置片源");splitRows.addView(settingsRail,TvSectionRail.sideSize(this));settingsRail.setVisibility(View.GONE);
+        LinearLayout column=new LinearLayout(this);column.setOrientation(1);splitRows.addView(column,new LinearLayout.LayoutParams(0,-1,1));deck=new TvHomeView(this);deck.setVisibility(View.GONE);content.addView(deck,new FrameLayout.LayoutParams(-1,-1));
         heading=text(this,"",28,INK,true);heading.setSingleLine();heading.setEllipsize(TextUtils.TruncateAt.END);column.addView(heading);
         subtitle=text(this,"",17,MUTED,false);subtitle.setMaxLines(2);subtitle.setEllipsize(TextUtils.TruncateAt.END);subtitle.setPadding(0,dp(this,5),0,dp(this,10));column.addView(subtitle);
         list=new ListView(this);list.setFocusable(true);list.setId(View.generateViewId());list.setCacheColorHint(0);list.setSelector(Ui.selector(this));list.setDivider(null);list.setDividerHeight(dp(this,4));list.setItemsCanFocus(false);column.addView(list,new LinearLayout.LayoutParams(-1,0,1));
         adapter=new Rows();list.setAdapter(adapter);list.setOnItemClickListener((p,v,i,id)->{if(i>=0&&i<screen.rows.size()){screen.selected=i;screen.rows.get(i).action.run();}});
-        list.setOnKeyListener((v,k,e)->{if(e.getAction()==KeyEvent.ACTION_DOWN&&(k==KeyEvent.KEYCODE_DPAD_LEFT||k==KeyEvent.KEYCODE_DPAD_UP&&list.getSelectedItemPosition()<=0)){tabs[nav].requestFocusFromTouch();return true;}return false;});
+        list.setOnKeyListener((v,k,e)->{
+            if(e.getAction()!=KeyEvent.ACTION_DOWN)return false;
+            if(k==KeyEvent.KEYCODE_DPAD_LEFT&&nav==4){settingsRail.focusActive();return true;}
+            if(k==KeyEvent.KEYCODE_DPAD_LEFT||k==KeyEvent.KEYCODE_DPAD_UP&&list.getSelectedItemPosition()<=0){tabs[nav].requestFocusFromTouch();return true;}
+            return false;
+        });
         TextView hint=text(this,"方向键  选择     ·     确定  打开     ·     返回  上一级",16,MUTED,false);hint.setGravity(Gravity.CENTER_VERTICAL|Gravity.RIGHT);page.addView(hint,-1,dp(this,31));
         enter(0,false);page.post(()->tabs[nav].requestFocusFromTouch());
         if(updates.automatic())automatic=io.submit(()->{try{TvUpdates.Release r=updates.check();runOnUiThread(()->{if(!checkedUpdates){release=r;checkedUpdates=true;}});}catch(Exception ignored){}});
@@ -111,6 +121,7 @@ public final class TvBoxActivity extends Activity {
     private void remember(){
         if(screen==null)return;
         if(screen.home!=null){screen.selected=deck.selected();screen.position=deck.position();return;}
+        if(nav==4)screen.railFocus=settingsRail.hasFocus();
         int selected=list.getSelectedItemPosition(),first=list.getFirstVisiblePosition();
         if(selected>=0)screen.selected=selected;
         int offset=selected-first;
@@ -119,12 +130,14 @@ public final class TvBoxActivity extends Activity {
     }
     private void focusRows(){
         if(screen!=null&&screen.home!=null){if(!deck.focusSelected())tabs[nav].requestFocusFromTouch();return;}
-        if(screen!=null&&!screen.rows.isEmpty())list.requestFocusFromTouch();else tabs[nav].requestFocusFromTouch();
+        if(nav==4&&screen!=null&&(screen.railFocus||screen.rows.isEmpty()))settingsRail.focusActive();else focusList();
     }
+    private void focusList(){if(screen!=null&&!screen.rows.isEmpty())list.requestFocusFromTouch();else tabs[nav].requestFocusFromTouch();}
     private void draw(Screen s,boolean focus){
         final int ticket=++drawing;
-        if(!focus&&getCurrentFocus()!=null&&(getCurrentFocus()==list||deck.hasFocus()))tabs[nav].requestFocusFromTouch();
-        screen=s;adapter.notifyDataSetChanged();column.setVisibility(s.home==null?View.VISIBLE:View.GONE);deck.setVisibility(s.home==null?View.GONE:View.VISIBLE);
+        if(!focus&&getCurrentFocus()!=null&&(getCurrentFocus()==list||settingsRail.hasFocus()||deck.hasFocus()))tabs[nav].requestFocusFromTouch();
+        if(nav==4&&s.settingsGroup<0)s.settingsGroup=screen==null?0:Math.max(0,screen.settingsGroup);
+        screen=s;adapter.notifyDataSetChanged();splitRows.setVisibility(s.home==null?View.VISIBLE:View.GONE);deck.setVisibility(s.home==null?View.GONE:View.VISIBLE);
         if(s.home!=null){
             if(s.home.showStructure){
                 s.home.history.clear();ArrayList<Recorded> recent=recordEntries();
@@ -133,15 +146,21 @@ public final class TvBoxActivity extends Activity {
             }
             if(s.historyPage)renderRecords(s);
             if(s.refresh!=null)s.refresh.run();
-            if(s.livePage)liveControls(s.home);
             deck.render(s.home,s.selected,()->tabs[nav].requestFocusFromTouch());
             deck.post(()->{if(drawing==ticket){if(focus)focusRows();if(!focus||s.position!=null)deck.restore(s.position);}});
         }else{
+            settingsRail.setVisibility(nav==4?View.VISIBLE:View.GONE);
+            if(nav==4){
+                ArrayList<TvSectionRail.Node> groups=new ArrayList<>();
+                for(int i=0;i<SETTINGS_GROUPS.length;i++){final int group=i;groups.add(new TvSectionRail.Node(SETTINGS_GROUPS[i],()->openSettingsGroup(group)));}
+                settingsRail.render(groups,s.settingsGroup,()->tabs[nav].requestFocusFromTouch(),this::focusListFromRail);
+            }
             heading.setText(s.title);subtitle.setText(s.subtitle);
             if(focus)focusRows();
             if(s.listAnchor>=0)list.setSelectionFromTop(s.listAnchor,s.listTop);else list.setSelection(s.selected);
         }
     }
+    private void focusListFromRail(){if(screen!=null&&!screen.rows.isEmpty()){screen.railFocus=false;focusList();}}
     private static TvHomeView.Card card(Entry row){return new TvHomeView.Card(row.name,row.detail,row.action,row.art);}
     private Screen gallery(String title,String caption,ArrayList<Entry> items){
         TvHomeView.Model m=new TvHomeView.Model();m.showStructure=false;m.title=title;m.caption=caption;
@@ -162,27 +181,34 @@ public final class TvBoxActivity extends Activity {
         else if(e instanceof java.net.UnknownHostException||e instanceof java.net.ConnectException)reason="连不上这个地址。请检查地址和网络。";
         else if(e instanceof javax.net.ssl.SSLException)reason="无法建立安全连接。请检查盒子日期或换一个片源。";
         if(reason.length()>160)reason=reason.substring(0,160)+"…";
-        Entry fallback=back.isEmpty()?action("配置片源","检查地址或更换片源",()->enter(4,true)):action("返回","回到上一级",this::onBackPressed);
-        ArrayList<Entry> choices=new ArrayList<>();choices.add(action("重试","重新读取当前内容",retry));
+        if(nav==2&&screen!=null&&screen.searchWorkspace){
+            draw(searchPage(screen.wideSearch,searchText(screen),"搜索失败："+reason,null,TvHomeView.FIRST_SEARCH),true);return;
+        }
+        Entry fallback=nav==3?action("管理直播源","检查或更换直播源",this::enterLiveSettings):back.isEmpty()?action("配置片源","检查地址或更换片源",()->enter(4,true)):action("返回","回到上一级",this::onBackPressed);
+        ArrayList<Entry> choices=new ArrayList<>();
+        if(e instanceof TvCloudLogin.AuthRequired&&engine.supportsCloud(site)&&pluginEnabled(activeConfig,site))
+            choices.add(action("网盘登录","查找当前站点提供的授权入口",()->openSettingsGroup(CLOUD_GROUP)));
+        choices.add(action("重试","重新读取当前内容",retry));
         if(back.isEmpty()&&nav==0&&activeConfig!=null&&!activeConfig.config.sites.isEmpty())choices.add(action("切换站点","选择另一条片源",()->next(sources())));
         choices.add(fallback);draw(new Screen(title,reason,choices),true);
     }
     private void setNav(int index){nav=index;for(int i=0;i<tabs.length;i++){tabs[i].setSelected(i==index);style(tabs[i],i==index);}}
     private void enter(int index,boolean focus){
         if(index==5){remember();startActivityForResult(new Intent(this,MainActivity.class),LOCAL);return;}
-        if(index==nav&&screen!=null){if(focus)focusRows();return;}
+        if(index==nav&&screen!=null){if(index==3&&pending==null)live(focus);else if(focus)focusRows();return;}
         if(screen!=null){remember();savedTabs[nav]=new TabState(screen,back,restartPending);}
         cancel();back.clear();screen=null;setNav(index);
         TabState saved=savedTabs[index];savedTabs[index]=null;
+        if(index==3){live(focus);return;}
         if(saved!=null){
             back.addAll(saved.stack);
-            if(saved.restart!=null)saved.restart.run();else draw(saved.screen,focus);
+            if(saved.restart!=null){screen=saved.screen;saved.restart.run();}else draw(saved.screen,focus);
             return;
         }
-        switch(index){case 0: home(focus);break;case 1: draw(records(),focus);break;case 2: draw(searchPage(),focus);break;case 3: live(focus);break;case 4: draw(settings(),focus);break;}
+        switch(index){case 0: home(focus);break;case 1: draw(records(),focus);break;case 2: draw(searchPage(),focus);break;case 4: draw(settings(0),focus);break;}
     }
     private void changedHome(boolean sourceChanged){
-        cancel();back.clear();screen=null;savedTabs[0]=savedTabs[2]=null;if(sourceChanged)savedTabs[4]=null;setNav(0);home(true);
+        cancel();back.clear();screen=null;savedTabs[0]=savedTabs[2]=null;if(sourceChanged){savedTabs[4]=null;Arrays.fill(settingsBranches,null);}setNav(0);home(true);
     }
     private Screen empty(String title){return new Screen(title,"先添加你信任的 TVBox 配置，就能在电视上选片和看直播。",
         action("添加片源","填地址，或从 U 盘导入配置",()->enter(4,true)),action("打开本机视频","播放机顶盒和 U 盘上的影片",()->enter(5,true)));}
@@ -215,6 +241,7 @@ public final class TvBoxActivity extends Activity {
     private void apply(Selection s){rootConfig=s.root;activeConfig=s.active;rootLocator=s.root.locator;activeLocator=s.active.locator;activeName=s.label;site=null;savedTabs[2]=null;keepSelection();}
     private Site chosenSite(Config c){
         String key=prefs.getString("site:"+activeLocator,"");for(Site s:c.sites)if(key.equals(s.key))return s;
+        for(Site s:c.sites)if(s.unsupported().isEmpty()&&pluginEnabled(activeConfig,s))return s;
         for(Site s:c.sites)if(s.unsupported().isEmpty())return s;
         return c.sites.isEmpty()?null:c.sites.get(0);
     }
@@ -223,15 +250,23 @@ public final class TvBoxActivity extends Activity {
     }
     private Screen sources(){ArrayList<Entry> out=new ArrayList<>();String title="选择影视站点";
         if(rootConfig!=null&&!rootConfig.config.warehouses.isEmpty())out.add(action("切换仓库","选择另一个站点集合",()->warehouses(true)));
-        int index=0;for(Site item:activeConfig.config.sites){String reason=item.unsupported(),type=item.type==3?"插件站点":"HTTP 站点";boolean current=site!=null&&site.key.equals(item.key);if(current)index=out.size();
-            String hint=!reason.isEmpty()?reason:item.type==3&&!trusted(rootLocator)?"第三方插件 · 首次使用需确认":type;
+        int index=0;for(Site item:activeConfig.config.sites){String reason=item.unsupported();boolean current=site!=null&&site.key.equals(item.key);if(current)index=out.size();
+            String hint=!reason.isEmpty()?reason:item.type==3?"第三方插件 · 选中即打开":"HTTP 站点";
             out.add(new Entry(current?"●":"›",item.name,(current?"当前站点 · ":"")+hint,()->selectSite(item)));}
         if(out.isEmpty())out.add(action("配置片源","添加其他配置",()->enter(4,true)));
         Screen picker=new Screen(title,"用上下键选择一个站点，再按确定。",out);picker.selected=index;return picker;
     }
     private void selectSite(Site s){String reason=s.unsupported();if(!reason.isEmpty()){notice(s.name,reason);return;}
-        Runnable use=()->{site=s;prefs.edit().putString("site:"+activeLocator,s.key).apply();changedHome(false);};
-        if(s.type==3&&!trusted(rootLocator))confirmTrust(rootLocator,use);else use.run();
+        SharedPreferences.Editor edit=prefs.edit().putString("site:"+activeLocator,s.key);
+        if(s.type==3)edit.putString(pluginChoiceKey(activeConfig,s),pluginDefinition(s));
+        edit.apply();site=s;
+        settingsBranches[CLOUD_GROUP]=null;
+        if(savedTabs[4]!=null&&savedTabs[4].screen.settingsGroup==CLOUD_GROUP)savedTabs[4]=null;
+        if(nav==2){
+            Screen previous=back.peek();String query=searchText(previous);boolean all=previous!=null&&previous.wideSearch;
+            cancel();back.clear();savedTabs[0]=null;
+            draw(searchPage(all,query,"",null,TvHomeView.FIRST_SEARCH),true);
+        }else changedHome(false);
     }
     private Screen homeScreen(Site s,String caption,ArrayList<TvHomeView.Card> cats,ArrayList<Entry> films,int selected){
         TvHomeView.Model model=new TvHomeView.Model();model.caption=caption;model.categories.addAll(cats);
@@ -241,13 +276,10 @@ public final class TvBoxActivity extends Activity {
         model.headers.add(new TvHomeView.Card("站点 · "+current,"切换站点",()->{
             if(activeConfig!=null&&!activeConfig.config.sites.isEmpty())next(sources());else if(activeConfig!=null&&!activeConfig.config.lives.isEmpty())enter(3,true);else next(catalogPage());}));
         final TvSources.Loaded source=activeConfig;
-        if(s!=null&&source!=null&&s.search()&&s.unsupported().isEmpty()){
-            model.search=new TvHomeView.Search("在当前站点搜索片名",query->{
-                Runnable go=()->listing(source,s,"search",query,"搜索："+query,1,true);
-                if(s.type==3&&!trusted(rootLocator))confirmTrust(rootLocator,go);else go.run();
-            },null);
+        if(s!=null&&source!=null&&s.search()&&s.unsupported().isEmpty()&&pluginEnabled(source,s)){
+            model.search=new TvHomeView.Search("在当前站点搜索片名",query->listing(source,s,"search",query,"搜索："+query,1,true),null);
             if(screen!=null&&screen.home!=null&&screen.home.showStructure&&screen.home.search!=null)model.search.text=screen.home.search.text;
-        }else model.search=new TvHomeView.Search(s==null?"选一个影视站点后搜索片名":"当前站点不支持搜索，可换一个片源",null,()->{
+        }else model.search=new TvHomeView.Search(s==null?"选一个影视站点后搜索片名":!pluginEnabled(source,s)?"选择插件站点后即可搜索":"当前站点不支持搜索，可换一个片源",null,()->{
             if(activeConfig!=null&&!activeConfig.config.sites.isEmpty())next(sources());else next(catalogPage());
         });
         if(s!=null)model.headers.add(new TvHomeView.Card("重置首页","",()->{
@@ -258,36 +290,45 @@ public final class TvBoxActivity extends Activity {
         Screen view=new Screen("影视站点",caption);view.home=model;view.selected=selected;return view;
     }
     private void siteHome(boolean focus){Site s=site;TvSources.Loaded source=activeConfig;String reason=s.unsupported();
-        if(!reason.isEmpty()||s.type==3&&!trusted(rootLocator)){
+        if(!reason.isEmpty()||!pluginEnabled(source,s)){
             ArrayList<Entry> actions=new ArrayList<>();
-            if(reason.isEmpty()){actions.add(action("允许使用此站点","运行这个来源的插件",()->confirmTrust(rootLocator,()->siteHome(true))));reason="此站点需要第三方插件，首次使用请确认来源。";}
+            if(reason.isEmpty()){actions.add(action("打开此插件站点","按确定直接打开",()->selectSite(s)));reason="这是第三方插件站点，选择打开后加载。";}
             actions.add(action("切换站点","选择其他影视站点",()->next(sources())));
             draw(homeScreen(s,reason,new ArrayList<>(),actions,TvHomeView.FIRST_FILM),focus);return;
         }
         loadHome(source,s,null,"",true,focus,new JSONArray());
     }
+    private ArrayList<TvHomeView.Card> homeCategories(TvSources.Loaded source,Site s,JSONArray c,String categoryId){
+        ArrayList<TvHomeView.Card> cats=new ArrayList<>();
+        cats.add(new TvHomeView.Card("推荐","",()->loadHome(source,s,null,"",true,true,c),null,categoryId==null));
+        for(int i=0;i<Math.min(c.length(),24);i++){JSONObject v=obj(c.opt(i));String id=v.optString("type_id"),title=clean(v.optString("type_name"));if(!id.isEmpty()&&!title.isEmpty())cats.add(new TvHomeView.Card(title,"",()->loadHome(source,s,id,title,false,true,c),null,id.equals(categoryId)));}
+        if(c.length()>24)cats.add(new TvHomeView.Card("全部分类","",()->{ArrayList<Entry> all=new ArrayList<>();for(int i=0;i<c.length();i++){JSONObject v=obj(c.opt(i));String id=v.optString("type_id"),n=v.optString("type_name");if(!id.isEmpty()&&!n.isEmpty())all.add(action(n,"打开分类",()->listing(source,s,"category",id,n,1,true)));}next(new Screen(s.name,"选择分类。",all));}));
+        return cats;
+    }
     private void loadHome(TvSources.Loaded source,Site s,String categoryId,String categoryName,boolean isHome,boolean focus,JSONArray categories){
-        final String trust=rootLocator;int anchor=screen==null||screen.home==null?TvHomeView.FIRST_FILM:deck.selected();
+        int anchor=screen==null||screen.home==null?TvHomeView.FIRST_FILM:deck.selected();
         Work<JSONObject[]> fetch=()->{
-            JSONObject nav=isHome?engine.site(s,"home",new JSONObject(),trusted(trust)):new JSONObject().put("class",categories);
+            JSONObject nav=isHome?engine.site(s,"home",new JSONObject(),pluginEnabled(source,s)):new JSONObject().put("class",categories);
             JSONObject response=nav;
-            if(!isHome)response=engine.site(s,"category",new JSONObject().put("id",categoryId).put("page",1),trusted(trust));
-            else if(arr(nav.opt("list")).length()==0&&arr(nav.opt("class")).length()>0){JSONObject c=obj(arr(nav.opt("class")).opt(0));if(!c.optString("type_id").isEmpty())response=engine.site(s,"category",new JSONObject().put("id",c.optString("type_id")).put("page",1),trusted(trust));}
+            if(!isHome)response=engine.site(s,"category",new JSONObject().put("id",categoryId).put("page",1),pluginEnabled(source,s));
+            else if(arr(nav.opt("list")).length()==0&&arr(nav.opt("class")).length()>0){JSONObject c=obj(arr(nav.opt("class")).opt(0));if(!c.optString("type_id").isEmpty())response=engine.site(s,"category",new JSONObject().put("id",c.optString("type_id")).put("page",1),pluginEnabled(source,s));}
             return new JSONObject[]{nav,response};};
         Runnable retry=()->loadHome(source,s,categoryId,categoryName,isHome,true,categories);
-        Screen placeholder=homeScreen(s,"正在读取站点内容…",new ArrayList<>(),new ArrayList<>(),anchor);
+        boolean fromCategory=anchor>=TvHomeView.FIRST_CATEGORY&&anchor<TvHomeView.FIRST_FILM;
+        ArrayList<TvHomeView.Card> waitingCategories=categories.length()>0?homeCategories(source,s,categories,categoryId):new ArrayList<>();
+        Screen placeholder=homeScreen(s,"正在读取站点内容…",waitingCategories,new ArrayList<>(),anchor);
         load(s.name,false,()->{try{return fetch.run();}catch(Exception e){if(Thread.currentThread().isInterrupted())throw e;return new JSONObject[]{new JSONObject().put("error",first(e.getMessage(),"站点暂时无法读取"))};}},loaded->{
-            ArrayList<Entry> visible=new ArrayList<>();ArrayList<TvHomeView.Card> cats=new ArrayList<>();
-            if(loaded.length==1){String e=loaded[0].optString("error");visible.add(action("重试站点","重新读取片单",retry));visible.add(action("切换站点","尝试其他片源",()->next(sources())));draw(homeScreen(s,e,cats,visible,TvHomeView.FIRST_FILM),focus);return;}
-            JSONArray c=arr(loaded[0].opt("class"));cats.add(new TvHomeView.Card("推荐","",()->siteHome(true),null,isHome));
-            for(int i=0;i<Math.min(c.length(),24);i++){JSONObject v=obj(c.opt(i));String id=v.optString("type_id"),title=clean(v.optString("type_name"));if(!id.isEmpty()&&!title.isEmpty())cats.add(new TvHomeView.Card(title,"",()->loadHome(source,s,id,title,false,true,c),null,id.equals(categoryId)));}
-            if(c.length()>24)cats.add(new TvHomeView.Card("全部分类","",()->{ArrayList<Entry> all=new ArrayList<>();for(int i=0;i<c.length();i++){JSONObject v=obj(c.opt(i));String id=v.optString("type_id"),n=v.optString("type_name");if(!id.isEmpty()&&!n.isEmpty())all.add(action(n,"打开分类",()->listing(source,s,"category",id,n,1,true)));}next(new Screen(s.name,"选择分类。",all));}));
+            ArrayList<Entry> visible=new ArrayList<>();
+            if(loaded.length==1){String e=loaded[0].optString("error");visible.add(action("重试站点","重新读取片单",retry));visible.add(action("切换站点","尝试其他片源",()->next(sources())));draw(homeScreen(s,e,waitingCategories,visible,TvHomeView.FIRST_FILM),focus);return;}
+            ArrayList<TvHomeView.Card> cats=homeCategories(source,s,arr(loaded[0].opt("class")),categoryId);
             ArrayList<Entry> all=new ArrayList<>();appendFilms(all,source,s,loaded[1]);visible.addAll(all.subList(0,Math.min(18,all.size())));
             if(all.size()>18)visible.add(action("查看全部","浏览本页影片",()->next(gallery(s.name,"选择影片。",all))));
             if(!isHome&&loaded[1].optInt("pagecount",1)>1)visible.add(action("更多影片","打开下一页",()->listing(source,s,"category",categoryId,categoryName,2,true)));
             if(visible.isEmpty()&&s.search())visible.add(action("搜索此站点","输入片名或关键词",()->searchInput(s,source)));
             String hint=!isHome?categoryName+(all.isEmpty()?" · 暂无影片":""):(all.isEmpty()?"暂无推荐片单，请选择分类或搜索。":"");
-            draw(homeScreen(s,hint,cats,visible,isHome?0:TvHomeView.FIRST_FILM),focus);
+            int selected=isHome?0:TvHomeView.FIRST_FILM;
+            if(fromCategory)for(int i=0;i<cats.size();i++)if(cats.get(i).active){selected=TvHomeView.FIRST_CATEGORY+i;break;}
+            draw(homeScreen(s,hint,cats,visible,selected),focus);
         },retry,placeholder,focus);
     }
     private void liveHome(boolean focus){
@@ -301,17 +342,41 @@ public final class TvBoxActivity extends Activity {
             entries.add(action("全部频道","查看分组与更多直播",()->enter(3,true)));draw(homeScreen(null,"",cats,entries,TvHomeView.FIRST_FILM),focus);
         },()->liveHome(true),homeScreen(null,"正在读取直播频道…",cats,entries,TvHomeView.FIRST_FILM),focus);
     }
-    private Screen searchPage(){
-        if(activeConfig==null||site==null)return new Screen("搜索片名","先在「影视站点」选一个站点。",action("去选站点","选择可用的影视站点",()->enter(0,true)));
-        final Site s=site;final TvSources.Loaded source=activeConfig;ArrayList<Entry> out=new ArrayList<>();
-        if(s.search())out.add(action("在当前站点搜索","输入片名或关键词",()->searchInput(s,source)));
-        int searchable=0;for(Site candidate:source.config.sites)if(candidate.type!=3&&candidate.search()&&candidate.unsupported().isEmpty())searchable++;
-        if(searchable>1)out.add(action("在多个站点搜索","同时查找可搜索的 HTTP 站点",()->input("跨站搜索","输入片名或关键词","",false,q->searchAll(source,q,true))));
-        out.add(action("切换站点","在其他站点内找片",()->next(sources())));return new Screen("搜索片名","当前站点："+s.name,out);
+    private Screen searchPage(){return searchPage(false,"","",null,TvHomeView.FIRST_CATEGORY);}
+    private boolean canSearchSite(TvSources.Loaded source,Site s){return source!=null&&s!=null&&s.search()&&s.unsupported().isEmpty()&&pluginEnabled(source,s);}
+    private int searchableSites(TvSources.Loaded source){
+        int n=0;if(source!=null)for(Site s:source.config.sites)if(s.type!=3&&s.search()&&s.unsupported().isEmpty())n++;return n;
+    }
+    private static String searchText(Screen page){return page!=null&&page.searchWorkspace&&page.home.search!=null?page.home.search.text:"";}
+    private void pickSearchScope(boolean all){
+        if(screen!=null&&screen.searchWorkspace&&screen.wideSearch==all)return;
+        String query=searchText(screen);cancel();back.clear();
+        draw(searchPage(all,query,"",null,TvHomeView.FIRST_CATEGORY+(all?1:0)),true);
+    }
+    private Screen searchPage(boolean all,String query,String status,List<Entry> results,int selected){
+        TvSources.Loaded source=activeConfig;Site s=site;
+        int count=searchableSites(source);boolean wide=all&&count>1;
+        TvHomeView.Model model=new TvHomeView.Model();model.showStructure=false;model.sidebarTitle="搜索范围";
+        model.title=wide?"多个站点":"搜索片名";
+        model.categories.add(new TvHomeView.Card("当前站点","",()->pickSearchScope(false),null,!wide));
+        if(count>1)model.categories.add(new TvHomeView.Card("多个站点","",()->pickSearchScope(true),null,wide));
+        if(source!=null&&!source.config.sites.isEmpty())model.headers.add(new TvHomeView.Card(s==null?"选择站点":"站点 · "+s.name,"切换站点",()->next(sources())));
+        if(wide||canSearchSite(source,s)){
+            model.search=new TvHomeView.Search("输入片名或关键词",q->{
+                boolean stack=back.isEmpty();
+                if(wide)searchAll(source,q,stack);else listing(source,s,"search",q,"搜索："+q,1,stack);
+            },null);model.search.text=query;
+        }else model.search=new TvHomeView.Search(s==null?"先选择一个影视站点":"当前站点不可搜索，请换一个站点",null,()->{
+            if(source!=null&&!source.config.sites.isEmpty())next(sources());else enter(0,true);
+        });
+        model.caption=status.isEmpty()&&wide?"在当前资源内搜索，结果会标明影片来源。":status;
+        if(results!=null)for(Entry row:results)model.films.add(card(row));
+        Screen page=new Screen(model.title,model.caption);page.home=model;page.searchWorkspace=true;page.wideSearch=wide;page.selected=selected;return page;
     }
     private void searchInput(Site s,TvSources.Loaded source){input("搜索片名","输入片名或关键词","",false,q->listing(source,s,"search",q,"搜索："+q,1,true));}
     private void searchAll(TvSources.Loaded source,String query,boolean stack){
-        load("搜索："+query,"正在查找多个站点…",stack,()->{
+        Screen waiting=searchPage(true,query,"正在查找多个站点…",null,TvHomeView.FIRST_CATEGORY+1);
+        load("搜索："+query,stack,()->{
             ExecutorService requests=Executors.newFixedThreadPool(4);CompletionService<Map.Entry<Site,JSONObject>> batch=new ExecutorCompletionService<>(requests);int submitted=0;
             try{for(Site s:source.config.sites){if(s.type==3||!s.search()||!s.unsupported().isEmpty())continue;if(submitted++>=12){submitted=12;break;}
                 batch.submit(()->new AbstractMap.SimpleImmutableEntry<>(s,engine.site(s,"search",new JSONObject().put("keyword",query).put("page",1),false)));}
@@ -320,17 +385,24 @@ public final class TvBoxActivity extends Activity {
                 return found;
             }finally{requests.shutdownNow();}
         },found->{ArrayList<Entry> out=new ArrayList<>();for(Site s:source.config.sites)if(found.containsKey(s))appendFilms(out,source,s,found.get(s),true);
-            boolean empty=out.isEmpty();if(empty)out.add(action("返回","换一个关键词或站点",this::onBackPressed));draw(empty?new Screen("搜索："+query,"没有找到影片，部分站点可能未响应。",out):gallery("搜索："+query,"跨站搜索结果 · 每部影片下方显示来源。",new ArrayList<>(out.subList(0,Math.min(60,out.size())))),true);
-        },()->searchAll(source,query,false));
+            boolean empty=out.isEmpty();
+            draw(searchPage(true,query,empty?"没有找到影片，部分站点可能未响应。":"搜索结果 · 每部影片下方显示来源。",out.subList(0,Math.min(60,out.size())),empty?TvHomeView.FIRST_SEARCH:TvHomeView.FIRST_FILM),true);
+        },()->searchAll(source,query,false),waiting,true);
     }
     private void listing(TvSources.Loaded source,Site s,String mode,String id,String label,int pg,boolean stack){
-        final String trustedRoot=rootLocator;load(label,"正在查找影片…",stack,()->engine.site(s,mode,new JSONObject().put(mode.equals("search")?"keyword":"id",id).put("page",pg),trusted(trustedRoot)),body->{
+        boolean inSearch=nav==2&&mode.equals("search");
+        Screen waiting=inSearch?searchPage(false,id,"正在查找影片…",null,TvHomeView.FIRST_CATEGORY):new Screen(label,"正在查找影片…");
+        load(label,stack,()->engine.site(s,mode,new JSONObject().put(mode.equals("search")?"keyword":"id",id).put("page",pg),pluginEnabled(source,s)),body->{
             ArrayList<Entry> out=new ArrayList<>();appendFilms(out,source,s,body);boolean empty=out.isEmpty();int max=Math.max(pg,body.optInt("pagecount",pg));
             if(pg>1)out.add(action("上一页","第 "+(pg-1)+" 页",()->listing(source,s,mode,id,label,pg-1,false)));
             if(pg<max||!body.has("pagecount")&&!empty)out.add(action("下一页","第 "+(pg+1)+" 页",()->listing(source,s,mode,id,label,pg+1,false)));
-            if(out.isEmpty())out.add(action("返回","返回上一级",this::onBackPressed));
-            String info=empty?"没有找到影片。":"第 "+pg+" 页"+(body.has("pagecount")?" / "+max:"");draw(empty?new Screen(label,info,out):gallery(label,info,out),true);
-        },()->listing(source,s,mode,id,label,pg,false));
+            String info=empty?"没有找到影片。":(inSearch?"搜索结果 · ":"")+"第 "+pg+" 页"+(body.has("pagecount")?" / "+max:"");
+            if(inSearch)draw(searchPage(false,id,info,out,out.isEmpty()?TvHomeView.FIRST_SEARCH:TvHomeView.FIRST_FILM),true);
+            else{
+                if(out.isEmpty())out.add(action("返回","返回上一级",this::onBackPressed));
+                draw(empty?new Screen(label,info,out):gallery(label,info,out),true);
+            }
+        },()->listing(source,s,mode,id,label,pg,false),waiting,true);
     }
     private void appendFilms(ArrayList<Entry> out,TvSources.Loaded source,Site s,JSONObject body){appendFilms(out,source,s,body,false);}
     private Media poster(TvSources.Loaded source,Site s,JSONObject vod,Media fallback){
@@ -344,26 +416,26 @@ public final class TvBoxActivity extends Activity {
             String detail=first(clean(v.optString("vod_remarks")),"打开选集");Media art=poster(source,s,v,null);
             out.add(new Entry("▶",name,showSite?s.name+" · "+detail:detail,()->detail(source,s,id,name,art,true),art));}
     }
-    private JSONObject vod(Site s,String id,String trust)throws Exception{
-        JSONArray a=arr(engine.site(s,"detail",new JSONObject().put("id",id),trusted(trust)).opt("list"));
+    private JSONObject vod(TvSources.Loaded source,Site s,String id)throws Exception{
+        JSONArray a=arr(engine.site(s,"detail",new JSONObject().put("id",id),pluginEnabled(source,s)).opt("list"));
         if(a.length()==0)throw new IOException("站点没有返回影片详情");return obj(a.opt(0));
     }
-    private void detail(TvSources.Loaded source,Site s,String id,String title,Media fallback,boolean stack){String trust=rootLocator;
-        load(title,"正在读取影片资料和播放线路…",stack,()->vod(s,id,trust),v->{
+    private void detail(TvSources.Loaded source,Site s,String id,String title,Media fallback,boolean stack){
+        load(title,"正在读取影片资料和播放线路…",stack,()->vod(source,s,id),v->{
             ArrayList<Line> lines=episodes(v);if(lines.isEmpty())throw new IOException("站点没有返回可播放的剧集，可以尝试其他站点。");
             int selected=0;String remembered=prefs.getString("line:"+historyKey(source.locator,s.key,id,0,0),"");
             for(int i=0;i<lines.size();i++)if(lines.get(i).name.equals(remembered)){selected=i;break;}
-            draw(detailPage(source,s,id,first(clean(v.optString("vod_name")),title),v,fallback,lines,selected,trust,TvHomeView.FIRST_FILM),true);
+            draw(detailPage(source,s,id,first(clean(v.optString("vod_name")),title),v,fallback,lines,selected,TvHomeView.FIRST_FILM),true);
         },()->detail(source,s,id,title,fallback,false));
     }
-    private Screen detailPage(TvSources.Loaded source,Site s,String id,String title,JSONObject vod,Media fallback,ArrayList<Line> lines,int selection,String trust,int anchor){
+    private Screen detailPage(TvSources.Loaded source,Site s,String id,String title,JSONObject vod,Media fallback,ArrayList<Line> lines,int selection,int anchor){
         TvHomeView.Model model=new TvHomeView.Model();model.showStructure=false;model.posterTiles=false;model.detail=true;model.title=title;
         String remarks=clean(vod.optString("vod_remarks"));model.source="站点 · "+s.name+(remarks.isEmpty()?"":"    ·    "+remarks);
         model.description=first(clean(vod.optString("vod_content")),"暂无简介");model.hero=poster(source,s,vod,fallback);
         model.categoriesTitle="播放线路";Line l=lines.get(selection);model.itemsTitle="剧集  ·  "+l.items.size()+" 集";
         String lineKey="line:"+historyKey(source.locator,s.key,id,0,0);
         for(int i=0;i<lines.size();i++){final int j=i;Line line=lines.get(i);model.categories.add(new TvHomeView.Card(line.name,"",()->{
-            prefs.edit().putString(lineKey,line.name).apply();draw(detailPage(source,s,id,title,vod,fallback,lines,j,trust,TvHomeView.FIRST_CATEGORY+j),true);
+            prefs.edit().putString(lineKey,line.name).apply();draw(detailPage(source,s,id,title,vod,fallback,lines,j,TvHomeView.FIRST_CATEGORY+j),true);
         },null,i==selection));}
         Screen page=new Screen(title,model.source);page.home=model;page.selected=anchor;
         page.refresh=()->{
@@ -371,19 +443,19 @@ public final class TvBoxActivity extends Activity {
             model.films.clear();
             for(int i=0;i<l.items.size();i++){
                 final int ep=i;Episode item=l.items.get(i);String key=historyKey(source.locator,s.key,id,selection,i);History.Entry h=watched.get(key);
-                model.films.add(new TvHomeView.Card(item.name,h==null?"":h.detail(),()->chooseEpisode(source,s,id,title,l,selection,item,ep,trust,model.hero,true)));
+                model.films.add(new TvHomeView.Card(item.name,h==null?"":h.detail(),()->chooseEpisode(source,s,id,title,l,selection,item,ep,model.hero,true)));
             }
         };
         return page;
     }
-    private void chooseEpisode(TvSources.Loaded source,Site s,String id,String title,Line l,int lineIndex,Episode ep,int epIndex,String trust,Media art,boolean stack){
+    private void chooseEpisode(TvSources.Loaded source,Site s,String id,String title,Line l,int lineIndex,Episode ep,int epIndex,Media art,boolean stack){
         final String name=title+" · "+ep.name;
-        load(name,"正在获取播放地址…",stack,()->engine.playback(source.config,s,l,ep,trusted(trust)),m->{
+        load(name,"正在获取播放地址…",stack,()->engine.playback(source.locator,source.config,s,l,ep,pluginEnabled(source,s)),m->{
             String key=historyKey(source.locator,s.key,id,lineIndex,epIndex);
-            JSONObject recipe=new JSONObject().put("cfg",source.locator).put("trust",trust).put("site",s.key).put("siteName",s.name).put("lineName",l.name).put("id",id).put("line",lineIndex).put("flag",l.flag).put("ep",epIndex).put("epName",ep.name);
-            saveRecipe(key,recipe,art);Runnable after=epIndex+1>=l.items.size()?null:()->chooseEpisode(source,s,id,title,l,lineIndex,l.items.get(epIndex+1),epIndex+1,trust,art,true);
+            JSONObject recipe=new JSONObject().put("cfg",source.locator).put("site",s.key).put("siteName",s.name).put("lineName",l.name).put("id",id).put("line",lineIndex).put("flag",l.flag).put("ep",epIndex).put("epName",ep.name);
+            saveRecipe(key,recipe,art);Runnable after=epIndex+1>=l.items.size()?null:()->chooseEpisode(source,s,id,title,l,lineIndex,l.items.get(epIndex+1),epIndex+1,art,true);
             play(m,name,key,false,after,s.name+" / "+l.name);
-        },()->chooseEpisode(source,s,id,title,l,lineIndex,ep,epIndex,trust,art,false));
+        },()->chooseEpisode(source,s,id,title,l,lineIndex,ep,epIndex,art,false));
     }
     private static String historyKey(String locator,String site,String id,int line,int episode){try{return TvEngine.hash(locator+"\n"+site+"\n"+id+"\n"+line+"\n"+episode);}catch(Exception e){throw new IllegalStateException(e);}}
     private JSONObject recipes(){
@@ -482,126 +554,200 @@ public final class TvBoxActivity extends Activity {
     }
     private void resume(History.Entry h,JSONObject r,boolean stack){load(h.name,"正在重新获取这集的播放地址…",stack,()->{
         TvSources.Loaded source=TvSources.load(this,engine,r.getString("cfg"));Site s=null;for(Site x:source.config.sites)if(x.key.equals(r.optString("site"))){s=x;break;}
-        if(s==null)throw new IOException("原站点已不在配置中。请重新选片。");String trust=r.getString("trust");JSONObject v=vod(s,r.getString("id"),trust);ArrayList<Line> lines=episodes(v);
+        if(s==null)throw new IOException("原站点已不在配置中。请重新选片。");JSONObject v=vod(source,s,r.getString("id"));ArrayList<Line> lines=episodes(v);
         int li=r.getInt("line"),ei=r.getInt("ep");String flag=r.optString("flag"),name=r.optString("epName");Line line=li>=0&&li<lines.size()?lines.get(li):null;
         if(line==null||!line.flag.equals(flag))for(Line x:lines)if(x.flag.equals(flag)){line=x;break;}
         if(line==null||!line.flag.equals(flag))throw new IOException("原播放线路已改变，请重新选集。");Episode ep=ei>=0&&ei<line.items.size()?line.items.get(ei):null;
         if(ep==null||!ep.name.equals(name))for(Episode x:line.items)if(x.name.equals(name)){ep=x;break;}
-        if(ep==null||!ep.name.equals(name))throw new IOException("原剧集已改变，请重新选集。");return new ResumeMedia(engine.playback(source.config,s,line,ep,trusted(trust)),savedPoster(r)==null?poster(source,s,v,null):null);
+        if(ep==null||!ep.name.equals(name))throw new IOException("原剧集已改变，请重新选集。");return new ResumeMedia(engine.playback(source.locator,source.config,s,line,ep,pluginEnabled(source,s)),savedPoster(r)==null?poster(source,s,v,null):null);
     },m->{if(m.art!=null)saveRecipe(h.uri,r,m.art);play(m.video,h.name,h.uri,false,null,first(r.optString("siteName"),"TVBox")+" / "+first(r.optString("lineName"),r.optString("flag")));},()->resume(h,r,false));}
-    private Link defaultLiveSource(){
-        for(TvCatalog.Item item:catalog.items())if(DEFAULT_LIVE_URL.equals(item.url))return new Link(item.name,item.url,new JSONObject());
-        return new Link("综合直播源（IPv4 TXT）",DEFAULT_LIVE_URL,new JSONObject());
+    private void live(boolean focus){
+        List<TvLive.Feed> feeds=new ArrayList<>(liveFeeds);
+        List<Link> fallback=activeConfig==null?Collections.emptyList():new ArrayList<>(activeConfig.config.lives);
+        Screen waiting=new Screen("电视直播","正在读取已启用的直播源…");
+        load("电视直播",false,()->TvLive.load(feeds,fallback,engine::channels),queue->{
+            int initial=queue.initial(prefs.getString(LAST_LIVE,""));TvLive.Channel ch=queue.channels.get(initial);Link firstLine=ch.lines.get(0);
+            draw(new Screen("电视直播","返回后可继续收看。",action("继续看直播","打开上次频道",()->live(true)),action("管理直播源","添加、启停或调整顺序",()->enterLiveSettings())),false);
+            TvLive.publish(queue);
+            Intent player=new Intent(this,PlayerActivity.class).putExtra("uri",firstLine.url).putExtra("name",ch.name)
+                .putExtra("headers",headerObject(firstLine.raw).toString()).putExtra("live",true).putExtra("liveQueue",queue.id).putExtra("liveIndex",initial);
+            startActivityForResult(player,PLAYER);
+        },()->live(true),waiting,focus);
     }
-    private Link readLiveSource(){
-        try{
-            JSONObject saved=new JSONObject(prefs.getString("liveSource","{}")),raw=obj(saved.opt("raw"));
-            String url=http(saved.optString("url"),"");
-            if(!url.isEmpty()||arr(raw.opt("channels")).length()>0)return new Link(first(saved.optString("name"),"自定义直播源"),url,raw);
-        }catch(JSONException ignored){}
-        return defaultLiveSource();
+    private void enterLiveSettings(){openSettingsGroup(1);}
+    private void openSettingsGroup(int group){
+        if(nav!=4)enter(4,false);
+        if(screen!=null&&screen.settingsGroup==group){settingsRail.focusActive();return;}
+        if(screen!=null&&screen.settingsGroup>=0){remember();settingsBranches[screen.settingsGroup]=new TabState(screen,back,restartPending);}
+        cancel();back.clear();
+        TabState saved=settingsBranches[group];settingsBranches[group]=null;
+        if(saved!=null){back.addAll(saved.stack);if(saved.restart!=null){screen=saved.screen;saved.restart.run();return;}}
+        Screen page=saved==null?settings(group):saved.screen;page.railFocus=true;draw(page,true);
     }
-    private boolean sameLive(Link a,Link b){
-        if(!a.url.isEmpty()&&a.url.equals(b.url))return headers(headerObject(a.raw)).equals(headers(headerObject(b.raw)))
-            &&a.raw.optString("playlist").equals(b.raw.optString("playlist"))&&a.raw.optString("channels").equals(b.raw.optString("channels"));
-        return a.url.isEmpty()&&b.url.isEmpty()&&a.name.equals(b.name)&&a.raw.toString().equals(b.raw.toString());
-    }
-    private void chooseLive(Link source){
-        liveSource=source;
-        try{prefs.edit().putString("liveSource",new JSONObject().put("name",source.name).put("url",source.url).put("raw",source.raw).toString()).apply();}catch(JSONException ignored){}
-        loadLive(true,true);
-    }
-    private void liveControls(TvHomeView.Model model){
-        model.headers.clear();
-        Link standard=defaultLiveSource();ArrayList<Link> options=new ArrayList<>();options.add(standard);
-        if(!sameLive(liveSource,standard))options.add(liveSource);
-        if(activeConfig!=null)for(Link link:activeConfig.config.lives){
-            boolean exists=false;for(Link other:options)if(sameLive(link,other)){exists=true;break;}
-            if(!exists)options.add(link);
+    private Screen liveSettings(){return liveSettings("");}
+    private Screen liveSettings(String message){
+        ArrayList<Entry> list=new ArrayList<>();int enabled=0;
+        list.add(action("从 Netlify 更新直播源","保留自定义源、已有源的启停和排序",()->refreshLiveCatalog(true)));
+        for(int i=0;i<liveFeeds.size();i++){
+            final int at=i;TvLive.Feed feed=liveFeeds.get(at);if(feed.enabled)enabled++;
+            list.add(new Entry(feed.enabled?"●":"○",feed.link.name,(feed.enabled?"已启用 · ":"已停用 · ")+(feed.catalogId.isEmpty()?"自定义 · ":"目录 · ")+first(feed.link.url,"内联频道"),()->next(liveFeedOptions(at))));
         }
-        for(Link link:options)model.headers.add(new TvHomeView.Card(link==standard?"默认直播源":link.name,"",()->chooseLive(link),null,sameLive(link,liveSource)));
-        model.headers.add(new TvHomeView.Card("刷新频道","",()->loadLive(true,false)));
+        if(liveFeeds.size()<TvLive.MAX_FEEDS)list.add(1,action("添加直播源","输入 TXT、M3U 或 TVBox JSON 地址",()->editLiveUrl(-1)));
+        if(!bundledLiveFeeds.isEmpty())list.add(action("恢复内置直播源","用安装包内置地址替换当前直播源列表",()->new AlertDialog.Builder(this)
+            .setTitle("恢复默认直播源？").setMessage("当前直播源列表会被替换，不影响点播片源和观看记录。")
+            .setNegativeButton("取消",null).setPositiveButton("恢复",(d,w)->{liveFeeds=new ArrayList<>(bundledLiveFeeds);saveLiveFeeds();draw(liveSettings(),true);}).show()));
+        return new Screen("直播源管理",message+"已启用 "+enabled+" / "+liveFeeds.size()+" 条直播源。列表靠前的源优先。",list);
     }
-    private void customLive(String typed){
-        String url=http(typed,"");
-        if(url.isEmpty()||typed.length()>4096||typed.matches(".*[\\x00-\\x20].*")){notice("直播源地址不正确","请输入以 http:// 或 https:// 开头的 TXT / M3U 直播列表地址。");return;}
-        Link standard=defaultLiveSource();chooseLive(url.equals(standard.url)?standard:new Link("自定义直播源",url,new JSONObject()));
+    private void refreshLiveCatalog(boolean stack){
+        load("更新直播源","正在读取 Netlify 直播源目录…",stack,TvLiveCatalog::refresh,feeds->{
+            liveFeeds=TvLiveCatalog.merge(liveFeeds,feeds);saveLiveFeeds();
+            if(!back.isEmpty())back.pop();draw(liveSettings("更新成功。"),true);
+        },()->refreshLiveCatalog(false));
     }
-    private void live(boolean focus){loadLive(focus,true);}
-    private void loadLive(boolean focus,boolean reset){
-        Link source=liveSource;
-        String draft=reset?source.url:liveDraft(source);
-        int anchor=reset?(sameLive(source,defaultLiveSource())?0:1):liveSelection();
-        Screen loading=liveScreen(source,"正在读取频道…",null,0,0,draft,anchor);
-        load("电视直播",false,()->{
-            try{
-                ArrayList<Link> channels=engine.channels(source);LinkedHashMap<String,ArrayList<Link>> groups=new LinkedHashMap<>();
-                for(Link ch:channels){String name=first(ch.raw.optString("group"),"直播");
-                    if(!groups.containsKey(name))groups.put(name,new ArrayList<>());groups.get(name).add(ch);}
-                return new LiveResult(groups,groups.isEmpty()?"没有可用频道，请刷新或更换直播源。":"");
-            }catch(Exception e){if(Thread.currentThread().isInterrupted())throw e;
-                return new LiveResult(null,"暂时读不到频道，请刷新或更换直播源。");}
-        },result->{
-            draw(liveScreen(source,result.message,result.groups,0,0,liveDraft(source),liveSelection()),focus);
-        },()->loadLive(true,false),loading,focus);
+    private Screen liveFeedOptions(int index){
+        TvLive.Feed feed=liveFeeds.get(index);ArrayList<Entry> list=new ArrayList<>();
+        list.add(action(feed.enabled?"停用":"启用","只读取已启用的直播源",()->{liveFeeds.set(index,feed.withEnabled(!feed.enabled));updateLiveSettings(index);}));
+        list.add(action("修改名称",feed.link.name,()->input("直播源名称","输入便于辨认的名称",feed.link.name,false,name->{
+            liveFeeds.set(index,new TvLive.Feed(new Link(name,feed.link.url,feed.link.raw),feed.enabled,name.equals(feed.link.name)?feed.catalogId:""));updateLiveSettings(index);
+        })));
+        list.add(action("编辑地址",first(feed.link.url,"内联频道"),()->editLiveUrl(index)));
+        if(index>0)list.add(action("上移","提高优先级",()->{Collections.swap(liveFeeds,index,index-1);updateLiveSettings(index-1);}));
+        if(index+1<liveFeeds.size())list.add(action("下移","降低优先级",()->{Collections.swap(liveFeeds,index,index+1);updateLiveSettings(index+1);}));
+        list.add(action("删除直播源",feed.catalogId.isEmpty()?"仅删除此订阅":"从目录更新时可重新添加；可改用停用",()->new AlertDialog.Builder(this).setTitle("删除此直播源？").setMessage(feed.link.name)
+            .setNegativeButton("取消",null).setPositiveButton("删除",(d,w)->{liveFeeds.remove(index);updateLiveSettings(Math.max(0,index-1));}).show()));
+        return new Screen(feed.link.name,first(feed.link.url,"内联频道"),list);
     }
-    private static final class LiveResult {
-        final LinkedHashMap<String,ArrayList<Link>> groups;final String message;
-        LiveResult(LinkedHashMap<String,ArrayList<Link>> groups,String message){this.groups=groups;this.message=message;}
+    private void editLiveUrl(int index){
+        TvLive.Feed existing=index<0?null:liveFeeds.get(index);
+        input(index<0?"添加直播源":"编辑直播源","输入完整的直播列表地址",existing==null?"":existing.link.url,true,typed->{
+            String url=http(typed.matches("(?i)^https?://.*")?typed:"http://"+typed,"");
+            if(url.isEmpty()||typed.length()>4096||typed.matches(".*[\\x00-\\x20].*")){notice("直播源地址不正确","请输入有效的 HTTP 或 HTTPS 地址。");return;}
+            for(int i=0;i<liveFeeds.size();i++)if(i!=index&&TvLiveCatalog.addressKey(url).equals(TvLiveCatalog.addressKey(liveFeeds.get(i).link.url))){notice("已有此直播源","可以在列表中选择并启用已有地址。");return;}
+            if(existing==null){liveFeeds.add(new TvLive.Feed(new Link("自定义直播源 "+(liveFeeds.size()+1),url,new JSONObject()),true));saveLiveFeeds();draw(liveSettings(),true);}
+            else{if(!url.equals(existing.link.url))liveFeeds.set(index,new TvLive.Feed(new Link(existing.link.name,url,new JSONObject()),existing.enabled));updateLiveSettings(index);}
+        });
     }
-    private int liveSelection(){return screen!=null&&screen.livePage?deck.selected():0;}
-    private String liveDraft(Link source){return screen!=null&&screen.livePage?screen.home.search.text:source.url;}
-    private Screen liveScreen(Link source,String status,LinkedHashMap<String,ArrayList<Link>> groups,int selectedGroup,int page,String draft,int selection){
-        TvHomeView.Model model=new TvHomeView.Model();model.showStructure=false;model.posterTiles=false;model.title="电视直播  ·  "+source.name;
-        model.search=new TvHomeView.Search("输入 TXT / M3U 直播源地址","应用",this::customLive,null,true);model.search.text=draft;
-        model.caption=status;
-        if(groups!=null&&!groups.isEmpty()){
-            ArrayList<String> names=new ArrayList<>(groups.keySet());String name=names.get(selectedGroup);ArrayList<Link> channels=groups.get(name);
-            model.categoriesTitle="频道分组";
-            for(int i=0;i<names.size();i++){
-                final int g=i;model.categories.add(new TvHomeView.Card(names.get(i),"",()->showLiveGroup(source,groups,g,0,TvHomeView.FIRST_CATEGORY+g),null,i==selectedGroup));
-            }
-            int start=page*LIVE_PAGE_SIZE,end=Math.min(start+LIVE_PAGE_SIZE,channels.size());
-            model.itemsTitle=name+"  ·  "+channels.size()+" 个频道"+(channels.size()>LIVE_PAGE_SIZE?"  ·  第 "+(page+1)+" 页":"");
-            if(page>0)model.films.add(new TvHomeView.Card("上一页","",()->showLiveGroup(source,groups,selectedGroup,page-1,TvHomeView.FIRST_FILM)));
-            for(int i=start;i<end;i++){
-                Link ch=channels.get(i);model.films.add(new TvHomeView.Card(ch.name,"",()->watchChannel(ch,true)));
-            }
-            if(end<channels.size())model.films.add(new TvHomeView.Card("下一页","",()->showLiveGroup(source,groups,selectedGroup,page+1,TvHomeView.FIRST_FILM)));
-        }
-        Screen view=new Screen("电视直播",status);view.livePage=true;view.home=model;view.selected=selection;return view;
-    }
-    private void showLiveGroup(Link source,LinkedHashMap<String,ArrayList<Link>> groups,int group,int page,int selection){
-        draw(liveScreen(source,"",groups,group,page,liveDraft(source),selection),true);
+    private void saveLiveFeeds(){TvLive.save(prefs,liveFeeds);savedTabs[3]=null;}
+    private void updateLiveSettings(int index){
+        saveLiveFeeds();if(!back.isEmpty())back.pop();Screen updated=liveSettings();updated.selected=liveFeeds.isEmpty()?0:index+(liveFeeds.size()<TvLive.MAX_FEEDS?2:1);draw(updated,true);
     }
     private void watchChannel(Link ch,boolean stack){load(ch.name,"正在打开频道…",stack,()->engine.prepare(new Media(ch.url,headerObject(ch.raw)),""),m->play(m,ch.name,null,true),()->watchChannel(ch,false));}
     private void play(Media m,String name,String key,boolean live){play(m,name,key,live,null,"");}
     private void play(Media m,String name,String key,boolean live,Runnable after,String source){nextEpisode=after;Intent p=new Intent(this,PlayerActivity.class).putExtra("uri",m.url).putExtra("name",name).putExtra("headers",m.headers.toString()).putExtra("live",live).putExtra("next",after!=null).putExtra("source",source);if(key!=null)p.putExtra("key",key);startActivityForResult(p,PLAYER);}
 
-    private Screen catalogPage(){ArrayList<Entry> out=new ArrayList<>();
+    private Screen catalogPage(){return catalogPage("");}
+    private Screen catalogPage(String message){ArrayList<Entry> out=new ArrayList<>();
+        out.add(action("从 Netlify 更新片源","同步 LocalVideo 的点播资源目录",()->refreshCatalog(true)));
         for(TvCatalog.Item item:catalog.items())out.add(action(item.name,(item.url.equals(rootLocator)?"当前资源 · ":"")+item.status,()->configure(item.url,true,true)));
-        out.add(action("更新资源","从 LocalVideo 同一资源目录刷新",()->load("更新资源","正在读取原项目资源目录…",true,()->{catalog.refresh();return true;},x->{if(!back.isEmpty())back.pop();draw(catalogPage(),true);},this::refreshCatalog)));
-        if(!catalog.unlocked())out.add(action("解锁更多资源","使用原项目的资源访问密码",()->input("资源访问密码","输入原项目密码","",false,true,value->{if(catalog.unlock(value))draw(catalogPage(),true);else notice("密码不正确","仅公开资源可见。");})));
-        else out.add(action("仅显示公开资源","锁定非公开资源列表",()->{catalog.lock();if(!rootLocator.isEmpty()&&!rootLocator.equals(activeLocator))remember();draw(catalogPage(),true);}));
-        out.add(action("使用自定义片源","输入自己的 TVBox 地址或使用 U 盘",()->enter(4,true)));
-        return new Screen("选择资源","沿用 LocalVideo 的资源目录；资源有效性不代表每条线路都能播放。",out);
+        out.add(action("使用自定义片源","输入自己的 TVBox 地址或使用 U 盘",()->openSettingsGroup(2)));
+        return new Screen("选择资源",message+"包含 LocalVideo 和 Z影视点播地址；不需要输入资源密码。",out);
     }
-    private void refreshCatalog(){load("更新资源","正在读取原项目资源目录…",false,()->{catalog.refresh();return true;},x->{if(!back.isEmpty())back.pop();draw(catalogPage(),true);},this::refreshCatalog);}
-    private Screen settings(){ArrayList<Entry> out=new ArrayList<>();
-        out.add(action("选择片源资源","查看 LocalVideo 的共享资源目录",()->next(catalogPage())));
+    private void refreshCatalog(boolean stack){
+        load("更新片源","正在读取 Netlify 点播资源目录…",stack,()->{catalog.refresh();return true;},x->{
+            if(!back.isEmpty())back.pop();draw(catalogPage("更新成功。"),true);
+        },()->refreshCatalog(false));
+    }
+    private Screen settings(int group){
+        Screen page=group==0?catalogPage():group==1?liveSettings():group==3?updatePage():group==CLOUD_GROUP?cloudPage():customSettings();
+        page.settingsGroup=group;page.railFocus=true;return page;
+    }
+    private Screen cloudPage(){
+        ArrayList<Entry> rows=new ArrayList<>();Site current=site;TvSources.Loaded source=activeConfig;
+        String caption="先选择支持网盘扫码的 CSP 插件站点。不会在客厅影院输入或保存账号密码。";
+        if(engine.supportsCloud(current)&&pluginEnabled(source,current)){
+            caption="站点："+current.name+"。仅使用网盘官方登录链接。";
+            rows.add(action("查找网盘登录入口","读取当前插件提供的扫码授权操作",()->findCloudActions(source,current,true)));
+            for(TvCloudLogin.Provider provider:TvCloudLogin.Provider.values())rows.add(action("清除本机"+provider.label+"会话","不影响网盘账号，也不会让其他设备退出",()->
+                new AlertDialog.Builder(this).setTitle("清除本机会话？").setMessage("使用同一授权组件的站点也会清除此本机会话。此操作不会注销插件自己保存的会话。")
+                    .setNegativeButton("取消",null).setPositiveButton("清除",(d,w)->{try{engine.forgetCloud(source.locator,current,provider);notice("已清除本机会话","不会影响网盘账号和其他设备。");}catch(Exception e){notice("清除失败","请稍后重试。");}}).show()));
+        }
+        rows.add(action("选择影视站点","回到影视站点，选择要授权的插件",()->enter(0,true)));
+        return new Screen("网盘登录",caption,rows);
+    }
+    private void findCloudActions(TvSources.Loaded source,Site s,boolean stack){
+        load("网盘登录","正在查找站点的登录方式…",stack,()->{
+            ArrayList<TvCloudLogin.Action> declared=TvCloudLogin.actions(s,null);
+            if(!declared.isEmpty())return declared;
+            return TvCloudLogin.actions(s,engine.site(s,"home",new JSONObject(),pluginEnabled(source,s)));
+        },actions->{
+            ArrayList<Entry> rows=new ArrayList<>();
+            for(TvCloudLogin.Action option:actions)rows.add(action(option.provider.label+"登录",option.managed?"兼容站点可共用加密会话":"扫码后由片源插件管理登录状态",()->performCloudAction(source,s,option,option.payload,null)));
+            if(rows.isEmpty())rows.add(action("返回","此站点没有提供可接入的网盘登录入口",this::onBackPressed));
+            draw(new Screen("网盘登录 · "+s.name,actions.isEmpty()?"当前插件未提供登录入口，不能代替网盘账号授权。":"选择要登录的网盘。",rows),true);
+        },()->findCloudActions(source,s,false));
+    }
+    private static final class CloudReply {
+        TvCloudLogin.Prompt prompt;android.graphics.Bitmap qr;String note;
+    }
+    private void performCloudAction(TvSources.Loaded source,Site s,TvCloudLogin.Action action,String payload,TvCloudLogin.Prompt pendingPrompt){
+        Runnable retry=()->performCloudAction(source,s,action,payload,pendingPrompt);
+        load("网盘登录",pendingPrompt==null?"正在准备登录二维码…":"正在确认网盘授权…",true,()->{
+            long now=System.currentTimeMillis();
+            if(pendingPrompt!=null&&now>=pendingPrompt.expiresAt)throw new IOException("登录二维码已过期，请重新获取。");
+            JSONObject body=pendingPrompt==null?TvCloudLogin.object(payload):new JSONObject();
+            TvCloudLogin.Prompt prompt=TvCloudLogin.prompt(action.provider,body,now);
+            if(prompt==null){
+                if(body.has("loginUrl")||body.has("qrcode")||body.has("qr")||body.has("qrUrl"))throw new IOException("未获取到该网盘的有效官方登录地址。");
+                body=TvCloudLogin.object(engine.cloudAction(s,payload,pluginEnabled(source,s)));
+                long receivedAt=System.currentTimeMillis();
+                prompt=TvCloudLogin.prompt(action.provider,body,receivedAt);
+                if(TvCloudLogin.expired(body))throw new IOException("登录已失效，请返回并重新获取二维码。");
+                if(prompt==null&&pendingPrompt!=null&&"pending".equals(body.optString("status"))&&receivedAt<pendingPrompt.expiresAt)prompt=pendingPrompt;
+                now=receivedAt;
+            }
+            CloudReply reply=new CloudReply();
+            if(prompt!=null){reply.prompt=prompt;reply.qr=engine.cloudQr(prompt.url,420);return reply;}
+            if(pendingPrompt==null)throw new IOException("此插件未返回可验证的官方登录二维码。");
+            if(action.managed){
+                TvCloudLogin.Session grant=TvCloudLogin.session(body.optJSONObject("cloudSession"),now);
+                if(!body.optBoolean("ok")||grant==null)throw new IOException("尚未取得有效授权。确认已扫码登录后，再重新获取二维码。");
+                if(Thread.currentThread().isInterrupted())throw new InterruptedException();
+                engine.keepCloudSession(source.locator,s,action.provider,grant);
+                reply.note="授权会话已加密保存。使用相同授权组件的站点可自动复用。";
+            }else reply.note="已提交给片源插件。插件未返回可由客厅影院保存的会话，请回影片重试。";
+            return reply;
+        },reply->{
+            if(!back.isEmpty())draw(back.pop(),true);
+            if(reply.prompt!=null)showCloudQr(source,s,action,reply);else notice("网盘登录",reply.note);
+        },()->{
+            if(!back.isEmpty())draw(back.pop(),true);
+            retry.run();
+        });
+    }
+    private void showCloudQr(TvSources.Loaded source,Site s,TvCloudLogin.Action action,CloudReply reply){
+        LinearLayout box=new LinearLayout(this);box.setOrientation(1);box.setGravity(Gravity.CENTER_HORIZONTAL);pad(box,20,8);
+        int size=Math.min(190,Math.max(108,getResources().getConfiguration().screenHeightDp/2-14));
+        ImageView qr=new ImageView(this);qr.setImageBitmap(reply.qr);qr.setContentDescription(action.provider.label+"登录二维码");
+        box.addView(qr,dp(this,size),dp(this,size));
+        TextView explanation=new TextView(this);explanation.setGravity(Gravity.CENTER);explanation.setText("用另一台手机扫码，或在此设备打开官方页面。登录完成后再确认。\n授权站点："+s.name);pad(explanation,0,8);box.addView(explanation);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(action.provider.label+"授权").setView(box).setNegativeButton("取消",null)
+            .setNeutralButton("打开官方页面",null).setPositiveButton("已完成登录",(d,w)->{
+                try{
+                    String confirmation=new JSONObject().put("actionId",reply.prompt.actionId).toString();
+                    performCloudAction(source,s,action,confirmation,reply.prompt);
+                }catch(JSONException e){notice("网盘登录","授权请求无法提交。");}
+            }).create();
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{
+            if(System.currentTimeMillis()>=reply.prompt.expiresAt){dialog.dismiss();notice("登录二维码已过期","返回列表重新获取二维码。");return;}
+            try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(reply.prompt.url)).addCategory(Intent.CATEGORY_BROWSABLE));}
+            catch(ActivityNotFoundException e){notice("找不到浏览器","请使用手机扫码登录。");}
+        });
+    }
+    private Screen customSettings(){ArrayList<Entry> out=new ArrayList<>();
         out.add(action("输入配置地址","支持 TVBox 配置、仓库和直播列表",()->input("配置地址","输入 http:// 或 https:// 地址",http(rootLocator,"").isEmpty()?"":rootLocator,true,s->{String url=http(s,"");if(url.isEmpty())notice("地址不正确","请输入完整的 HTTP 或 HTTPS 地址。");else configure(url,true,true);}))); 
         out.add(action("从 U 盘导入配置","选择 JSON、TXT 或 M3U 文件",()->importOptions(true)));
         if(Build.VERSION.SDK_INT>=24)out.add(action("导入配置文件夹","主配置依赖同目录的资源时用这个入口",()->chooseFile(true)));
         if(rootConfig!=null&&!rootConfig.config.warehouses.isEmpty())out.add(action("切换仓库","从已添加的配置里选择",()->warehouses(true)));
         if(!rootLocator.isEmpty())out.add(action("重新读取配置","片源更新后选择这里",()->configure(rootLocator,false,true)));
-        if(trusted(rootLocator))out.add(action("关闭第三方插件","下次运行插件时将重新询问",()->{prefs.edit().remove("trust:"+rootLocator).apply();draw(settings(),true);}));
-        out.add(action("应用更新","检查客厅影院电视版，不安装手机版",()->next(updatePage())));
-        return new Screen("片源与更新","片源目录和更新渠道沿用 LocalVideo，选择会保存在这台电视。",out);
+        if(site!=null&&site.type==3&&pluginEnabled(activeConfig,site))out.add(action("停用当前插件站点","再次选择这个站点才会打开",()->{
+            prefs.edit().remove(pluginChoiceKey(activeConfig,site)).apply();changedHome(false);
+        }));
+        return new Screen("导入与站点","输入地址、导入文件，或调整当前站点。",out);
     }
     private void configure(String locator,boolean change,boolean stack){String label=resourceLabel(locator),previous=change?"":activeLocator,old=activeName;
         load("配置片源","正在读取配置…",stack,()->loadDefault(locator,previous,label,old),cfg->{
             resourceName=label;apply(cfg);
-            if(change&&trusted(locator)&&!locator.startsWith("http"))prefs.edit().remove("trust:"+locator).apply();
             changedHome(true);
         },()->configure(locator,change,false));}
     private Screen updatePage(){
@@ -652,9 +798,14 @@ public final class TvBoxActivity extends Activity {
         }else useConfig(cfg,title);
     },()->chooseWarehouse(url,title,false));}
     private void useConfig(TvSources.Loaded cfg,String label){activeConfig=cfg;activeLocator=cfg.locator;activeName=label;site=null;keepSelection();changedHome(true);}
-    private boolean trusted(String locator){return !locator.isEmpty()&&prefs.getBoolean("trust:"+locator,false);}
-    private void confirmTrust(String locator,Runnable yes){AlertDialog d=new AlertDialog.Builder(this).setTitle("允许这个配置运行插件？").setMessage("插件由片源提供，并会在机顶盒上执行。仅对你信任的来源启用；普通 HTTP 站点不用开启。")
-        .setNegativeButton("不启用",null).setPositiveButton("信任并启用",(dialog,w)->{prefs.edit().putBoolean("trust:"+locator,true).apply();yes.run();}).show();d.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocusFromTouch();}
+    // A deliberate site selection replaces the extra confirmation dialog; browsing a config alone does not select code.
+    private static String pluginChoiceKey(TvSources.Loaded source,Site s){return "plugin-site:"+historyKey(source.locator,s.key,"",0,0);}
+    private static String pluginDefinition(Site s){
+        try{return TvEngine.hash(s.value.toString());}catch(Exception e){throw new IllegalStateException(e);}
+    }
+    private boolean pluginEnabled(TvSources.Loaded source,Site s){
+        return s.type!=3||source!=null&&pluginDefinition(s).equals(prefs.getString(pluginChoiceKey(source,s),""));
+    }
     private void importOptions(boolean stack){
         load("导入片源文件","正在查找存储设备…",stack,()->Library.roots(this),roots->{
             ArrayList<Entry> out=new ArrayList<>();out.add(action("系统文件选择器","选择单个配置文件",()->chooseFile(false)));
@@ -682,7 +833,7 @@ public final class TvBoxActivity extends Activity {
     },()->importedFolder(uri,false));}
     @Override public void onRequestPermissionsResult(int request,String[] p,int[] g){super.onRequestPermissionsResult(request,p,g);if(request==STORAGE)importOptions(false);}
     @Override protected void onActivityResult(int req,int code,Intent intent){super.onActivityResult(req,code,intent);
-        if(req==PLAYER){Runnable after=nextEpisode;nextEpisode=null;
+        if(req==PLAYER){if(nav==3&&screen!=null&&!screen.rows.isEmpty())focusRows();Runnable after=nextEpisode;nextEpisode=null;
             if(screen!=null&&screen.home==null&&screen.rows.isEmpty()&&!back.isEmpty())draw(back.pop(),true);
             else if(screen!=null&&(screen.historyPage||screen.home!=null&&screen.home.showStructure)){remember();draw(screen,true);}
             if(code==PlayerActivity.NEXT_EPISODE&&after!=null)after.run();return;
@@ -698,11 +849,10 @@ public final class TvBoxActivity extends Activity {
         Uri uri=intent.getData();try{getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(SecurityException ignored){}
         if(req==PICK_TREE)importedFolder(uri.toString(),true);else if(req==PICK_FILE)configure(uri.toString(),true,true);
     }
-    private void input(String title,String placeholder,String value,boolean url,Input next){input(title,placeholder,value,url,false,next);}
-    private void input(String title,String placeholder,String value,boolean url,boolean password,Input next){
-        final EditText field=new EditText(this);field.setSingleLine();field.setTextSize(20);field.setHint(placeholder);field.setText(value);field.setSelection(field.length());field.setInputType(InputType.TYPE_CLASS_TEXT|(url?InputType.TYPE_TEXT_VARIATION_URI:password?InputType.TYPE_TEXT_VARIATION_PASSWORD:InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS));field.setImeOptions(EditorInfo.IME_ACTION_DONE);
+    private void input(String title,String placeholder,String value,boolean url,Input next){
+        final EditText field=new EditText(this);field.setSingleLine();field.setTextSize(20);field.setHint(placeholder);field.setText(value);field.setSelection(field.length());field.setInputType(InputType.TYPE_CLASS_TEXT|(url?InputType.TYPE_TEXT_VARIATION_URI:InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS));field.setImeOptions(EditorInfo.IME_ACTION_DONE);
         FrameLayout inset=new FrameLayout(this);pad(inset,22,4);inset.addView(field,new FrameLayout.LayoutParams(-1,-2));
-        AlertDialog d=new AlertDialog.Builder(this).setTitle(title).setView(inset).setNegativeButton("取消",null).setPositiveButton(url?"确认":password?"解锁":"搜索",null).create();
+        AlertDialog d=new AlertDialog.Builder(this).setTitle(title).setView(inset).setNegativeButton("取消",null).setPositiveButton(url?"确认":"搜索",null).create();
         d.setOnShowListener(x->{Runnable submit=()->{String text=field.getText().toString().trim();if(text.isEmpty()){field.setError("请先输入内容");return;}
             ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(field.getWindowToken(),0);d.dismiss();next.value(text);};
             Button positive=d.getButton(AlertDialog.BUTTON_POSITIVE);positive.setOnClickListener(v->submit.run());field.setNextFocusDownId(positive.getId());

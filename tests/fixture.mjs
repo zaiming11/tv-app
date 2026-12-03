@@ -1,6 +1,6 @@
 import http from 'node:http';
 import fs from 'node:fs';
-const base='http://127.0.0.1:18766', video=process.argv[2], jar=process.argv[3];
+const base=process.env.TV_SMOKE_ORIGIN||'http://127.0.0.1:18766', video=process.argv[2], jar=process.argv[3];
 const vod={vod_id:'sample',vod_pic:base+'/poster.png',vod_name:process.env.TV_SMOKE_LONG_TITLE||'客厅测试样片',vod_remarks:'第 2 集 / 第 10 集',vod_play_from:'主线路$$$备用线路',vod_play_url:'第 2 集$'+base+'/movie.mp4#第 10 集$'+base+'/movie.mp4?episode=10$$$正片$'+base+'/movie.mp4'};
 const config=`{ // JSON5 test fixture
   spider:'./spider.jar', sites:[{name:'样片站点',key:'sample',type:1,api:'./api?token=fixed',header:{Referer:'https://smoke.invalid/'}},
@@ -15,12 +15,20 @@ http.createServer((req,res)=>{
     if(req.headers.referer!=='https://smoke.invalid/')return res.writeHead(403).end();
     return fs.createReadStream(new URL('../app/src/main/res/drawable-xhdpi/icon.png',import.meta.url)).pipe(res.writeHead(200,{'Content-Type':'image/png'}));
   }
+  if(['/parse-chain.json','/web-sniff.json'].includes(u.pathname)){
+    const sniff=u.pathname==='/web-sniff.json';
+    return json({sites:[{name:sniff?'网页嗅探测试':'多解析测试',key:'parse-smoke',type:4,api:`./api4?scenario=${sniff?'sniff':'chain'}`,header:{Referer:'https://smoke.invalid/'}}],
+      parses:sniff?[]:[{type:1,url:'./parser-fails?url='},{type:1,url:'./parser-ok?url='}]});
+  }
+  if(u.pathname==='/parser-fails')return res.writeHead(502).end();
+  if(u.pathname==='/parser-ok')return json({code:200,data:{url:'/movie.mp4?parser=second'}});
+  if(u.pathname==='/watch.html')return res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}).end('<!doctype html><video muted autoplay preload="auto" src="/movie.mp4?web=1"></video>');
   if(u.pathname==='/config.json')return res.writeHead(200).end(config);
   if(u.pathname==='/live.m3u')return res.writeHead(200).end(`#EXTM3U\n#EXTINF:-1 group-title="演示",测试频道\n${base}/movie.mp4\n另一个分组,#genre#\n测试频道 2,${base}/movie.mp4?channel=2\n`);
   if(u.pathname==='/rss')return res.writeHead(200).end(`<rss><class><ty id="9">XML 分类</ty></class><list page="1" pagecount="1"><video><id>a</id><name>XML 样片</name><dl><dd flag="默认"><![CDATA[正片$${base}/movie.mp4]]></dd></dl></video></list></rss>`);
   if(['/api','/api4'].includes(u.pathname)){
     if(req.headers.referer!=='https://smoke.invalid/'||u.pathname==='/api'&&u.searchParams.get('token')!=='fixed')return res.writeHead(403).end();
-    if(u.searchParams.has('play'))return json({url:base+'/movie.mp4?parsed=1',parse:0});
+    if(u.searchParams.has('play'))return json(u.searchParams.has('scenario')?{url:base+'/watch.html',parse:1}:{url:base+'/movie.mp4?parsed=1',parse:0});
     const item=u.pathname==='/api4'?{...vod,vod_play_url:'解析剧集$opaque-episode',vod_play_from:'默认'}:vod;
     return json({class:[{type_id:'1',type_name:'测试分类'}],page:1,pagecount:1,list:u.searchParams.get('wd')==='nothing'?[]:[item]});
   }

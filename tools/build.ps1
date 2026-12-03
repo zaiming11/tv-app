@@ -31,7 +31,7 @@ try {
   $assets=(Resolve-Path "$main/assets").Path
   foreach($file in Get-ChildItem -LiteralPath $assets -Recurse -File){
     $name='assets/'+$file.FullName.Substring($assets.Length+1).Replace('\','/')
-    [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$file.FullName,$name)|Out-Null
+    if($name -ne 'assets/catalog-access.sha256'){[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$file.FullName,$name)|Out-Null}
   }
 }finally{$zip.Dispose()}
 Run "$BuildTools/zipalign.exe" @('-f','4',"$stage/base.apk","$stage/aligned.apk")

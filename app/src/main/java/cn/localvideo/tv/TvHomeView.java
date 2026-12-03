@@ -14,10 +14,10 @@ import android.widget.*;
 import java.util.*;
 import static cn.localvideo.tv.Ui.*;
 
-/** Search and horizontal focus tracks, inside one vertical page. */
-final class TvHomeView extends ScrollView {
+/** Shared poster grid with a fixed category sidebar on the site home. */
+final class TvHomeView extends LinearLayout {
     private static final int SEARCH=2,CATEGORIES=3,FILMS=4;
-    static final int FIRST_FILM=FILMS*1000,FIRST_CATEGORY=CATEGORIES*1000;
+    static final int FIRST_FILM=FILMS*1000,FIRST_CATEGORY=CATEGORIES*1000,FIRST_SEARCH=SEARCH*1000;
     interface Query {void run(String query);}
     static final class Search {
         final String hint, submitLabel; final Query query; final Runnable chooseSite; final boolean url; String text="";
@@ -34,38 +34,58 @@ final class TvHomeView extends ScrollView {
     }
     static final class Model {
         final ArrayList<Card> headers=new ArrayList<>(), history=new ArrayList<>(), categories=new ArrayList<>(), films=new ArrayList<>();
-        String caption="",title="",description="",source="",categoriesTitle="",itemsTitle="";boolean showStructure=true,posterTiles=true,detail=false;TvData.Media hero;Search search;
+        String caption="",title="",description="",source="",categoriesTitle="",itemsTitle="",sidebarTitle="";boolean showStructure=true,posterTiles=true,detail=false;TvData.Media hero;Search search;
     }
     static final class Position {
-        final int y;final SparseIntArray strips;
-        Position(int y,SparseIntArray strips){this.y=y;this.strips=strips;}
+        final int y,categoryY;final SparseIntArray strips;
+        Position(int y,int categoryY,SparseIntArray strips){this.y=y;this.categoryY=categoryY;this.strips=strips;}
     }
-    private final LinearLayout vertical;
+    private final LinearLayout vertical,categoryList;
+    private final ScrollView contentScroll,categoryScroll;
+    private final int categoryWidth,categoryGap;
     private final SparseArray<HorizontalScrollView> strips=new SparseArray<>();
     private final ArrayList<ArrayList<View>> targets=new ArrayList<>();
     private final boolean compact;
     private Runnable leave;private boolean posterTiles;
-    private int focus;
-    private TextView caption;
-    TvHomeView(Context c){super(c);setFocusable(false);setFillViewport(false);setVerticalScrollBarEnabled(false);
-        vertical=new LinearLayout(c);vertical.setOrientation(1);addView(vertical,new ScrollView.LayoutParams(-1,-2));
+    private int focus,activeCategory;
+    private boolean split;
+    private View lastContent;private boolean preferSearch;
+    private TextView caption,categoryHeading;
+    TvHomeView(Context c){
+        super(c);setOrientation(HORIZONTAL);setFocusable(false);
         compact=c.getResources().getConfiguration().screenHeightDp<435;
+        categoryWidth=TvSectionRail.width(c,compact);categoryGap=TvSectionRail.gap(compact);
+        LinearLayout sidebar=new LinearLayout(c);sidebar.setOrientation(VERTICAL);sidebar.setBackground(shape(c,PANEL,0));pad(sidebar,8,6);
+        categoryHeading=text(c,"影片分类",compact?15:18,MUTED,true);pad(categoryHeading,8,4);sidebar.addView(categoryHeading,-1,-2);
+        categoryScroll=scroller(c);categoryList=new LinearLayout(c);categoryList.setOrientation(VERTICAL);
+        categoryScroll.addView(categoryList,new ScrollView.LayoutParams(-1,-2));sidebar.addView(categoryScroll,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout.LayoutParams sideSize=new LinearLayout.LayoutParams(dp(c,categoryWidth),-1);sideSize.rightMargin=dp(c,categoryGap);addView(sidebar,sideSize);
+        contentScroll=scroller(c);vertical=new LinearLayout(c);vertical.setOrientation(VERTICAL);
+        contentScroll.addView(vertical,new ScrollView.LayoutParams(-1,-2));addView(contentScroll,new LinearLayout.LayoutParams(0,-1,1));
+    }
+    private static ScrollView scroller(Context c){
+        ScrollView view=new ScrollView(c);view.setFocusable(false);view.setVerticalScrollBarEnabled(false);return view;
     }
     int selected(){return focus;}
     void setCaption(String value){if(caption!=null)caption.setText(value);}
     Position position(){
         SparseIntArray saved=new SparseIntArray();for(int i=0;i<strips.size();i++)saved.put(strips.keyAt(i),strips.valueAt(i).getScrollX());
-        return new Position(getScrollY(),saved);
+        return new Position(contentScroll.getScrollY(),categoryScroll.getScrollY(),saved);
     }
     void restore(Position saved){
         for(int i=0;i<strips.size();i++)strips.valueAt(i).scrollTo(saved==null?0:saved.strips.get(strips.keyAt(i)),0);
-        scrollTo(0,saved==null?0:saved.y);
+        contentScroll.scrollTo(0,saved==null?0:saved.y);
+        if(saved!=null)categoryScroll.scrollTo(0,saved.categoryY);
     }
     void render(Model model,int selection,Runnable left){
-        leave=left;focus=selection;posterTiles=model.posterTiles;vertical.removeAllViews();targets.clear();strips.clear();caption=null;
+        leave=left;focus=selection;posterTiles=model.posterTiles;preferSearch=!model.sidebarTitle.isEmpty()&&model.films.isEmpty();lastContent=null;vertical.removeAllViews();categoryList.removeAllViews();
+        targets.clear();strips.clear();caption=null;activeCategory=0;
+        split=(model.showStructure||!model.sidebarTitle.isEmpty())&&!model.categories.isEmpty();getChildAt(0).setVisibility(split?VISIBLE:GONE);
+        categoryHeading.setText(model.sidebarTitle.isEmpty()?"影片分类":model.sidebarTitle);
+        categoryScroll.scrollTo(0,0);
         if(model.detail)hero(model);
         else if(!model.title.isEmpty()){TextView title=text(getContext(),model.title,compact?22:27,INK,true);title.setSingleLine();title.setEllipsize(TextUtils.TruncateAt.END);vertical.addView(title,-1,-2);}
-        int width=Math.max(1,getResources().getConfiguration().screenWidthDp-60),cols=Math.max(2,Math.min(7,width/(compact?105:134)));
+        int width=Math.max(1,getResources().getConfiguration().screenWidthDp-60-(split?categoryWidth+categoryGap:0)),cols=Math.max(2,Math.min(7,width/(compact?105:134)));
         int cardWidth=(width-cols*(compact?5:8)-8)/cols;
         int posterHeight=compact?166:222;
         track("",model.headers,0,compact?36:43,compact?173:225,false,false);
@@ -75,7 +95,8 @@ final class TvHomeView extends ScrollView {
         }
         if(model.showStructure) section("站点内容");
         search(model.search);
-        track(model.showStructure?"":model.categoriesTitle,model.categories,CATEGORIES,compact?32:37,model.detail?(compact?123:160):(compact?88:108),false,false);
+        if(split)categoryRail(model.categories);
+        else track(model.showStructure?"":model.categoriesTitle,model.categories,CATEGORIES,compact?32:37,model.detail?(compact?123:160):(compact?88:108),false,false);
         if(!model.itemsTitle.isEmpty()){TextView section=text(getContext(),model.itemsTitle,compact?17:21,INK,true);section.setPadding(0,dp(getContext(),8),0,0);vertical.addView(section,-1,-2);}
         if(!model.caption.isEmpty()){caption=text(getContext(),model.caption,compact?13:15,MUTED,false);caption.setPadding(0,dp(getContext(),5),0,dp(getContext(),3));caption.setMaxLines(2);caption.setEllipsize(TextUtils.TruncateAt.END);vertical.addView(caption,-1,-2);}
         for(int start=0;start<model.films.size();start+=cols){
@@ -83,6 +104,37 @@ final class TvHomeView extends ScrollView {
             track("",films,FILMS+start/cols,posterTiles?posterHeight:(compact?44:55),cardWidth,true,posterTiles);
         }
     }
+    private void categoryRail(List<Card> items){
+        Context c=getContext();ArrayList<View> nodes=new ArrayList<>();targets.add(nodes);
+        for(int i=0;i<items.size();i++){
+            int index=i;Card item=items.get(i);if(item.active)activeCategory=index;
+            TextView label=button(c,item.title);label.setTextSize(compact?16:19);label.setMaxLines(2);label.setEllipsize(TextUtils.TruncateAt.END);
+            label.setGravity(Gravity.CENTER_VERTICAL|Gravity.LEFT);pad(label,10,0);label.setSelected(item.active);style(label,item.active);
+            label.setOnFocusChangeListener((v,hasFocus)->{style(label,item.active);if(hasFocus)focus=CATEGORIES*1000+index;});
+            label.setOnClickListener(v->{focus=CATEGORIES*1000+index;item.action.run();});
+            label.setOnKeyListener((v,key,event)->{
+                if(key==KeyEvent.KEYCODE_DPAD_CENTER||key==KeyEvent.KEYCODE_ENTER||key==KeyEvent.KEYCODE_NUMPAD_ENTER){if(event.getAction()==KeyEvent.ACTION_UP)v.performClick();return true;}
+                if(event.getAction()!=KeyEvent.ACTION_DOWN)return false;
+                switch(key){
+                    case KeyEvent.KEYCODE_DPAD_UP:if(index==0)leave.run();else nodes.get(index-1).requestFocus();return true;
+                    case KeyEvent.KEYCODE_DPAD_DOWN:if(index+1<nodes.size())nodes.get(index+1).requestFocus();return true;
+                    case KeyEvent.KEYCODE_DPAD_RIGHT:enterContent();return true;
+                    case KeyEvent.KEYCODE_DPAD_LEFT:return true;
+                    default:return false;
+                }
+            });
+            LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(-1,-2);size.topMargin=dp(c,8);label.setMinHeight(dp(c,compact?48:52));
+            categoryList.addView(label,size);nodes.add(label);
+        }
+    }
+    private void enterContent(){
+        if(lastContent!=null&&lastContent.requestFocus())return;
+        for(int group:preferSearch?new int[]{SEARCH,0,FILMS}:new int[]{FILMS,SEARCH,1,0})if(group<targets.size()&&!targets.get(group).isEmpty()&&targets.get(group).get(0).requestFocus())return;
+    }
+    private void goLeft(){
+        if(split)targets.get(CATEGORIES).get(activeCategory).requestFocus();else leave.run();
+    }
+    private void recordContentFocus(View view,int group,int index){focus=group*1000+index;lastContent=view;}
     private void section(String title){
         Context c=getContext();TextView label=text(c,title,compact?17:21,INK,true);
         label.setPadding(0,dp(c,compact?5:10),0,dp(c,compact?3:5));vertical.addView(label,-1,-2);
@@ -90,7 +142,7 @@ final class TvHomeView extends ScrollView {
     private void search(Search search){
         ArrayList<View> row=new ArrayList<>();targets.add(row);if(search==null)return;
         Context c=getContext();LinearLayout strip=new LinearLayout(c);strip.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams area=new LinearLayout.LayoutParams(-1,dp(c,compact?42:47));area.bottomMargin=dp(c,compact?5:8);vertical.addView(strip,area);
+        LinearLayout.LayoutParams area=new LinearLayout.LayoutParams(-1,dp(c,48));area.bottomMargin=dp(c,compact?5:8);vertical.addView(strip,area);
         final EditText field;
         if(search.query!=null){
             field=new EditText(c);field.setSingleLine();field.setInputType(InputType.TYPE_CLASS_TEXT|(search.url?InputType.TYPE_TEXT_VARIATION_URI:0));
@@ -98,7 +150,7 @@ final class TvHomeView extends ScrollView {
             field.setTextSize(compact?16:18);field.setTextColor(INK);field.setHintTextColor(MUTED);field.setHint(search.hint);
             field.setText(search.text);field.setSelection(field.length());field.setSelectAllOnFocus(search.url);pad(field,13,3);field.setBackground(shape(c,PANEL,0));
             field.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}public void onTextChanged(CharSequence s,int start,int before,int count){search.text=s.toString();}public void afterTextChanged(Editable s){}});
-            field.setOnFocusChangeListener((v,f)->{v.setBackground(shape(c,PANEL,f?GOLD:0));if(f)focus=SEARCH*1000;});
+            field.setOnFocusChangeListener((v,f)->{v.setBackground(shape(c,PANEL,f?GOLD:0));if(f)recordContentFocus(v,SEARCH,0);});
             strip.addView(field,new LinearLayout.LayoutParams(0,-1,1));row.add(field);
         }else{
             field=null;TextView message=text(c,search.hint,compact?15:17,MUTED,false);message.setSingleLine();message.setEllipsize(TextUtils.TruncateAt.END);
@@ -114,12 +166,12 @@ final class TvHomeView extends ScrollView {
         TextView button=button(c,field==null?"选片源":search.submitLabel);button.setTextSize(compact?16:18);button.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(c,field==null?87:78),-1);lp.leftMargin=dp(c,8);strip.addView(button,lp);row.add(button);
         int buttonIndex=row.size()-1;
-        button.setOnFocusChangeListener((v,f)->{style(button,false);if(f)focus=SEARCH*1000+buttonIndex;});button.setOnClickListener(v->submit.run());
+        button.setOnFocusChangeListener((v,f)->{style(button,false);if(f)recordContentFocus(v,SEARCH,buttonIndex);});button.setOnClickListener(v->submit.run());
         button.setOnKeyListener((v,key,e)->{
             if(e.getAction()!=KeyEvent.ACTION_DOWN)return false;
             if(key==KeyEvent.KEYCODE_DPAD_UP){move(SEARCH,0,-1);return true;}
             if(key==KeyEvent.KEYCODE_DPAD_DOWN){move(SEARCH,0,1);return true;}
-            if(key==KeyEvent.KEYCODE_DPAD_LEFT){if(field!=null)field.requestFocus();else leave.run();return true;}
+            if(key==KeyEvent.KEYCODE_DPAD_LEFT){if(field!=null)field.requestFocus();else goLeft();return true;}
             return key==KeyEvent.KEYCODE_DPAD_RIGHT;
         });
         if(field==null)return;
@@ -130,6 +182,7 @@ final class TvHomeView extends ScrollView {
             if(e.getAction()!=KeyEvent.ACTION_DOWN)return false;
             if(key==KeyEvent.KEYCODE_DPAD_UP){move(SEARCH,0,-1);return true;}
             if(key==KeyEvent.KEYCODE_DPAD_DOWN){move(SEARCH,0,1);return true;}
+            if(split&&key==KeyEvent.KEYCODE_DPAD_LEFT&&field.getSelectionStart()==0&&field.getSelectionEnd()==0){goLeft();return true;}
             if(key==KeyEvent.KEYCODE_DPAD_RIGHT&&field.getSelectionEnd()==field.length()&&field.getSelectionStart()==field.getSelectionEnd()){button.requestFocus();return true;}
             return false;
         });
@@ -183,7 +236,7 @@ final class TvHomeView extends ScrollView {
                 card.setContentDescription(item.title+(item.detail.isEmpty()?"":"，"+item.detail)+(item.toggle==null?"":chosen?"，已勾选":"，未勾选"));
             };
             setState.run();
-            card.setOnFocusChangeListener((v,f)->{setState.run();if(f)focus=group*1000+position;});
+            card.setOnFocusChangeListener((v,f)->{setState.run();if(f)recordContentFocus(v,group,position);});
             card.setOnClickListener(v->{focus=group*1000+position;if(item.toggle!=null){card.setSelected(item.toggle.run());setState.run();}else item.action.run();});
             card.setOnKeyListener((v,key,event)->{
                 if(key==KeyEvent.KEYCODE_DPAD_CENTER||key==KeyEvent.KEYCODE_ENTER||key==KeyEvent.KEYCODE_NUMPAD_ENTER){if(event.getAction()==KeyEvent.ACTION_UP)v.performClick();return true;}
@@ -191,7 +244,7 @@ final class TvHomeView extends ScrollView {
                 switch(key){case KeyEvent.KEYCODE_DPAD_LEFT:
                         if(position>0)row.get(position-1).requestFocus();
                         else if(item.toggle!=null&&!targets.get(0).isEmpty())targets.get(0).get(0).requestFocus();
-                        else leave.run();return true;
+                        else goLeft();return true;
                     case KeyEvent.KEYCODE_DPAD_RIGHT:if(position+1<row.size())row.get(position+1).requestFocus();return true;
                     case KeyEvent.KEYCODE_DPAD_UP:move(group,position,-1);return true;
                     case KeyEvent.KEYCODE_DPAD_DOWN:move(group,position,1);return true;default:return false;}
@@ -200,6 +253,6 @@ final class TvHomeView extends ScrollView {
         }
     }
     private void move(int group,int col,int step){
-        for(int g=group+step;g>=0&&g<targets.size();g+=step){ArrayList<View> r=targets.get(g);if(!r.isEmpty()){r.get(Math.min(col,r.size()-1)).requestFocus();return;}}if(step<0)leave.run();
+        for(int g=group+step;g>=0&&g<targets.size();g+=step){if(split&&g==CATEGORIES)continue;ArrayList<View> r=targets.get(g);if(!r.isEmpty()){r.get(Math.min(col,r.size()-1)).requestFocus();return;}}if(step<0)leave.run();
     }
 }

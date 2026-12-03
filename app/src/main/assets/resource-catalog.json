@@ -18,7 +18,7 @@
         "checkedAt": 1794217745566,
         "elapsedMs": 454
       },
-      "public": false
+      "public": true
     },
     {
       "name": "摸鱼儿",
@@ -37,7 +37,7 @@
         "checkedAt": 1794217754818,
         "elapsedMs": 10414
       },
-      "public": false
+      "public": true
     },
     {
       "name": "王二小",
@@ -56,7 +56,7 @@
         "checkedAt": 1794217744958,
         "elapsedMs": 554
       },
-      "public": false
+      "public": true
     },
     {
       "name": "影仓",
@@ -75,7 +75,7 @@
         "checkedAt": 1794217745702,
         "elapsedMs": 136
       },
-      "public": false
+      "public": true
     },
     {
       "name": "伦理接口",
@@ -94,7 +94,7 @@
         "checkedAt": 1794217745843,
         "elapsedMs": 141
       },
-      "public": false
+      "public": true
     },
     {
       "name": "老刘备",
@@ -113,7 +113,7 @@
         "checkedAt": 1794217746267,
         "elapsedMs": 424
       },
-      "public": false
+      "public": true
     },
     {
       "name": "小盒子单仓",
@@ -132,7 +132,7 @@
         "checkedAt": 1794217748221,
         "elapsedMs": 1407
       },
-      "public": false
+      "public": true
     },
     {
       "name": "小盒子多仓",
@@ -151,7 +151,7 @@
         "checkedAt": 1794217749732,
         "elapsedMs": 1511
       },
-      "public": false
+      "public": true
     },
     {
       "name": "挺好分享多仓",
@@ -170,7 +170,7 @@
         "checkedAt": 1794280489314,
         "elapsedMs": 258
       },
-      "public": false
+      "public": true
     },
     {
       "name": "王二小新接口",
@@ -190,7 +190,7 @@
         "checkedAt": 1794217749974,
         "elapsedMs": 104
       },
-      "public": false
+      "public": true
     },
     {
       "name": "动漫城",
@@ -210,7 +210,7 @@
         "checkedAt": 1794217750088,
         "elapsedMs": 129
       },
-      "public": false
+      "public": true
     },
     {
       "name": "菜妮丝",
@@ -230,7 +230,7 @@
         "checkedAt": 1794217751414,
         "elapsedMs": 1436
       },
-      "public": false
+      "public": true
     },
     {
       "name": "嗷呜新线路",
@@ -250,7 +250,7 @@
         "checkedAt": 1794217751352,
         "elapsedMs": 72
       },
-      "public": false
+      "public": true
     },
     {
       "name": "游魂多仓",
@@ -270,10 +270,60 @@
         "checkedAt": 1794217751486,
         "elapsedMs": 134
       },
-      "public": false
+      "public": true
     },
     {
-      "name": "综合直播源（IPv4 TXT）",
+      "name": "Z影视 · 默认点播",
+      "url": "https://ysc.tengxuntaobao.win/",
+      "public": true
+    },
+    {
+      "name": "Z影视 · 点播 3",
+      "url": "http://xn--z7x900a.net/tv",
+      "public": true
+    },
+    {
+      "name": "Z影视 · 肥猫",
+      "url": "http://肥猫.net/",
+      "public": true
+    },
+    {
+      "name": "直播 · 综合频道",
+      "url": "http://193.123.86.190:14888/TV/iptv.php",
+      "public": true
+    },
+    {
+      "name": "直播 · 一起看 · 虎牙",
+      "url": "http://sub.ottiptv.cc/huyayqk.m3u",
+      "public": true
+    },
+    {
+      "name": "直播 · 一起看 · 斗鱼",
+      "url": "http://sub.ottiptv.cc/douyuyqk.m3u",
+      "public": true
+    },
+    {
+      "name": "直播 · IPTV-Org · 中国频道",
+      "url": "https://iptv-org.github.io/iptv/countries/cn.m3u",
+      "public": true
+    },
+    {
+      "name": "直播 · Guovin · 全国频道",
+      "url": "https://cdn.jsdelivr.net/gh/Guovin/iptv-api@gd/output/result.m3u",
+      "public": true
+    },
+    {
+      "name": "直播 · Guovin · IPv6",
+      "url": "https://cdn.jsdelivr.net/gh/Guovin/iptv-api@gd/output/ipv6/result.m3u",
+      "public": true
+    },
+    {
+      "name": "直播 · Guovin · IPv4",
+      "url": "https://cdn.jsdelivr.net/gh/Guovin/iptv-api@gd/output/ipv4/result.m3u",
+      "public": true
+    },
+    {
+      "name": "直播 · 综合直播源（IPv4 TXT）",
       "url": "https://live.hacks.tools/tv/iptv4.txt",
       "origin": "用户提供",
       "validation": {

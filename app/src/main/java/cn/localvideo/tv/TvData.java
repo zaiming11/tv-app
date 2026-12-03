@@ -36,7 +36,7 @@ final class TvData {
         }
     }
     static final class Config {
-        final String base;final ArrayList<Link> warehouses=new ArrayList<>(),lives=new ArrayList<>();final ArrayList<Site> sites=new ArrayList<>();final JSONArray flags; String parser="";
+        final String base;final ArrayList<Link> warehouses=new ArrayList<>(),lives=new ArrayList<>();final ArrayList<Site> sites=new ArrayList<>();final JSONArray flags;final ArrayList<Link> parsers=new ArrayList<>();
         Config(String base,JSONArray flags){this.base=base;this.flags=flags;}
     }
     static final class Media {
@@ -111,7 +111,7 @@ final class TvData {
             c.sites.add(new Site(s));
         }
         for(int i=0;i<li.length();i++){JSONObject v=obj(li.opt(i));String u=http(v.optString("url"),base);if(!u.isEmpty()||arr(v.opt("channels")).length()>0)c.lives.add(new Link(first(v.optString("name"),"直播 "+(i+1)),u,v));}
-        for(int i=0;i<pa.length();i++){JSONObject v=obj(pa.opt(i));if(v.optInt("type")==1){String u=http(v.optString("url"),base);if(!u.isEmpty()){c.parser=u;break;}}}
+        for(int i=0;i<pa.length();i++){JSONObject v=obj(pa.opt(i));if(v.optInt("type",-1)==1){String u=http(v.optString("url"),base);if(!u.isEmpty())c.parsers.add(new Link(first(v.optString("name"),"解析 "+(i+1)),u,v));}}
         if(c.sites.isEmpty()&&c.warehouses.isEmpty()&&c.lives.isEmpty())throw new IOException(first(clean(d.optString("errmsg")),"没有找到影视站点、仓库或直播列表。"));
         return c;
     }

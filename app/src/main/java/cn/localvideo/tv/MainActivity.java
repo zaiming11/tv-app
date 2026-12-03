@@ -28,7 +28,7 @@ public final class MainActivity extends Activity {
     private static final int ACCESS=4, TREE=5, FILE=6, WATCH=7;
     private final ExecutorService io=Executors.newSingleThreadExecutor();
     private final ArrayList<String> path=new ArrayList<>(), names=new ArrayList<>();
-    private final TextView[] tabs=new TextView[3];
+    private TvSectionRail locations;private Runnable leaveLocations;
     private final String[] anchors=new String[3];
     private final ArrayList<Row> rows=new ArrayList<>();
     private ArrayList<Row> catalog; private boolean asked=false;
@@ -41,25 +41,20 @@ public final class MainActivity extends Activity {
         LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);page.addView(top,-1,dp(this,52));
         ImageView logo=new ImageView(this);logo.setImageResource(R.drawable.icon);top.addView(logo,dp(this,34),dp(this,34));
         TextView word=text(this,"客厅影院",23,INK,true);pad(word,8,0);top.addView(word);
-        HorizontalScrollView strip=new HorizontalScrollView(this);strip.setFocusable(false);strip.setHorizontalScrollBarEnabled(false);
-        LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(0,-1,1);sp.leftMargin=dp(this,14);top.addView(strip,sp);
-        LinearLayout rail=new LinearLayout(this);rail.setGravity(Gravity.CENTER_VERTICAL);strip.addView(rail,new HorizontalScrollView.LayoutParams(-2,-1));
-        int[] order={0,2,1};
-        for(int slot=0;slot<order.length;slot++){
-            final int pos=slot,index=order[pos];TextView v=tabs[index]=button(this,TABS[index]);v.setTextSize(18);v.setId(View.generateViewId());v.setSingleLine();
-            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,dp(this,40));p.rightMargin=dp(this,7);rail.addView(v,p);v.setOnClickListener(w->switchTo(index,true));
-            v.setOnKeyListener((w,k,e)->{if(e.getAction()!=KeyEvent.ACTION_DOWN)return false;
-                if(k==KeyEvent.KEYCODE_DPAD_LEFT||k==KeyEvent.KEYCODE_DPAD_RIGHT){int next=pos+(k==KeyEvent.KEYCODE_DPAD_LEFT?-1:1);if(next>=0&&next<order.length)tabs[order[next]].requestFocus();return true;}
-                if(k==KeyEvent.KEYCODE_DPAD_DOWN){if(tab!=index)switchTo(index,true);else focusList();return true;}return k==KeyEvent.KEYCODE_DPAD_UP;});
-        }
-        LinearLayout content=new LinearLayout(this);content.setOrientation(1);LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,0,1);cp.topMargin=dp(this,12);page.addView(content,cp);
+        TextView exit=button(this,"返回主界面");exit.setOnClickListener(v->finish());
+        exit.setOnKeyListener((v,key,event)->{if(event.getAction()==KeyEvent.ACTION_DOWN&&key==KeyEvent.KEYCODE_DPAD_DOWN){locations.focusActive();return true;}return false;});
+        LinearLayout.LayoutParams exitSize=new LinearLayout.LayoutParams(-2,dp(this,48));exitSize.leftMargin=dp(this,14);top.addView(exit,exitSize);
+        LinearLayout panes=new LinearLayout(this);LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,0,1);cp.topMargin=dp(this,12);page.addView(panes,cp);
+        locations=new TvSectionRail(this,"本机目录");panes.addView(locations,TvSectionRail.sideSize(this));
+        LinearLayout content=new LinearLayout(this);content.setOrientation(1);panes.addView(content,new LinearLayout.LayoutParams(0,-1,1));
+        leaveLocations=()->exit.requestFocusFromTouch();
         heading=text(this,"",28,INK,true);heading.setSingleLine();heading.setEllipsize(TextUtils.TruncateAt.START);content.addView(heading);
         caption=text(this,"",17,MUTED,false);caption.setMaxLines(2);caption.setPadding(0,dp(this,5),0,dp(this,10));content.addView(caption);
         list=new ListView(this);list.setId(View.generateViewId());list.setCacheColorHint(0);list.setSelector(selector(this));list.setDrawSelectorOnTop(false);list.setDivider(null);list.setDividerHeight(dp(this,4));list.setItemsCanFocus(false);list.setFocusable(true);content.addView(list,new LinearLayout.LayoutParams(-1,0,1));
         adapter=new RowAdapter(); list.setAdapter(adapter);list.setOnItemClickListener((p,v,i,id)->{if(i>=0&&i<rows.size())open(rows.get(i));});
-        list.setOnKeyListener((v,k,e)->{if(e.getAction()==0&&(k==KeyEvent.KEYCODE_DPAD_LEFT||k==KeyEvent.KEYCODE_DPAD_UP&&list.getSelectedItemPosition()<=0)){tabs[tab].requestFocusFromTouch();return true;}return false;});
+        list.setOnKeyListener((v,k,e)->{if(e.getAction()==0&&(k==KeyEvent.KEYCODE_DPAD_LEFT||k==KeyEvent.KEYCODE_DPAD_UP&&list.getSelectedItemPosition()<=0)){locations.focusActive();return true;}return false;});
         TextView hint=text(this,"方向键  选择     ·     确定  打开     ·     返回  上一级",16,MUTED,false);hint.setGravity(Gravity.CENTER_VERTICAL|Gravity.RIGHT);page.addView(hint,-1,dp(this,32));
-        page.post(()->tabs[tab].requestFocusFromTouch());render(false);
+        render(false);page.post(()->locations.focusActive());
     }
     private class RowAdapter extends BaseAdapter {
         public int getCount(){return rows.size();}public Object getItem(int i){return rows.get(i);}public long getItemId(int i){return i;}
@@ -78,9 +73,27 @@ public final class MainActivity extends Activity {
     private void remember(){int i=list.getSelectedItemPosition();if(i>=0&&i<rows.size())anchors[tab]=rows.get(i).id;}
     private void focusList(){if(!rows.isEmpty()){list.requestFocusFromTouch();if(list.getSelectedItemPosition()<0)list.setSelection(0);}}
     private void switchTo(int index,boolean focus){remember();tab=index;render(focus);}
+    private void chooseLocation(int index){
+        if(index==tab){locations.focusActive();return;}
+        switchTo(index,false);locations.focusActive();
+    }
+    private void chooseFolderLevel(int depth){
+        if(tab==1&&depth==path.size()){locations.focusActive();return;}
+        remember();String child=depth<path.size()?path.get(depth):null;
+        while(path.size()>depth){path.remove(path.size()-1);names.remove(names.size()-1);}
+        anchors[1]=child;tab=1;render(false);locations.focusActive();
+    }
+    private void renderLocations(){
+        ArrayList<TvSectionRail.Node> nodes=new ArrayList<>();
+        nodes.add(new TvSectionRail.Node("全部视频",()->chooseLocation(0)));
+        nodes.add(new TvSectionRail.Node("观看记录",()->chooseLocation(2)));
+        nodes.add(new TvSectionRail.Node("文件夹与 U 盘",()->chooseFolderLevel(0)));
+        for(int i=0;i<names.size();i++){int depth=i+1;nodes.add(new TvSectionRail.Node(names.get(i),depth,()->chooseFolderLevel(depth)));}
+        locations.render(nodes,tab==0?0:tab==2?1:2+path.size(),leaveLocations,this::focusList);
+    }
     private void render(boolean focus){
         final int generation=++version,section=tab;final String folder=path.isEmpty()?null:path.get(path.size()-1);
-        for(int i=0;i<3;i++){tabs[i].setSelected(i==tab);style(tabs[i],i==tab);}heading.setText(tab==1&&folder!=null?names.get(names.size()-1):TABS[tab]);
+        renderLocations();heading.setText(tab==1&&folder!=null?names.get(names.size()-1):TABS[tab]);
         final ArrayList<Row> result=new ArrayList<>();
         if(tab==2){for(History.Entry e:history.all())result.add(new Row(FILM,e.name,e.detail(),e.uri));boolean empty=result.isEmpty();if(empty)result.add(cmd("library","去本机视频","选一部影片开始观看"));else result.add(0,cmd("manage_history","管理观看记录","批量删除或一键清空"));show(result,empty?"看过的影片会出现在这里。":"最近观看的影片排在前面。",focus);return;}
         if(tab==0){
@@ -89,6 +102,7 @@ public final class MainActivity extends Activity {
             if(catalog!=null){libraryRows(result,focus);return;}
         }
         rows.clear();adapter.notifyDataSetChanged();caption.setText("正在读取…");
+        if(focus)locations.focusActive();
         io.execute(()->{ArrayList<Row> loaded=null;try{loaded=section==0?indexed(this):folder==null?roots(this):folder(this,Uri.parse(folder));}catch(Exception ignored){} final ArrayList<Row> items=loaded;
             runOnUiThread(()->{if(isFinishing()||generation!=version)return;
                 if(section==0&&items!=null){catalog=items;libraryRows(result,focus);return;}

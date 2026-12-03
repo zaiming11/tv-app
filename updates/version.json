@@ -3,13 +3,13 @@
   "platforms": {
     "androidTv": {
       "packageName": "cn.localvideo.tv",
-      "version": "1.0.3",
-      "versionCode": 4,
+      "version": "1.0.11",
+      "versionCode": 12,
       "file": "LivingRoomCinema-TV.apk",
-      "size": 1738894,
-      "sha256": "70596631db1f2257085f56cc49cb81a99039f6d149465f9bc6e8492a0152955a",
-      "downloadUrl": "https://github.com/zaiming11/tv-app/releases/download/v1.0.3/LivingRoomCinema-TV.apk",
-      "notes": "首次发布 Android TV 版。观看记录支持一键清空和批量删除；首页与搜索共用海报卡片；电视直播可在当前页选源、填写地址。"
+      "size": 1775684,
+      "sha256": "5403b1647c5781a4aa33ac740f3bf34ae5575c1dd59b2120a6353d09d8df88ff",
+      "downloadUrl": "https://github.com/zaiming11/tv-app/releases/download/v1.0.11/LivingRoomCinema-TV.apk",
+      "notes": "手机点播和本机视频支持手势调亮度、媒体音量和进度；优化电视直播、片源管理和左右分栏；兼容的 TVBox 插件可复用已加密的网盘会话。"
     }
   }
 }

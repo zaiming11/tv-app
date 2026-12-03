@@ -4,7 +4,7 @@ output/
 *.jks
 local.properties
 
-# Local signing and resource-unlock inputs
+# Local-only inputs (including the retired unlock file)
 /app/src/main/assets/catalog-access.sha256
 /AGENTS.md
 /*.private.md
