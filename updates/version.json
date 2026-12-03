@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "platforms": {
+    "androidTv": {
+      "packageName": "cn.localvideo.tv",
+      "version": "1.0.3",
+      "versionCode": 4,
+      "file": "LivingRoomCinema-TV.apk",
+      "size": 1738894,
+      "sha256": "70596631db1f2257085f56cc49cb81a99039f6d149465f9bc6e8492a0152955a",
+      "downloadUrl": "https://github.com/zaiming11/tv-app/releases/download/v1.0.3/LivingRoomCinema-TV.apk",
+      "notes": "首次发布 Android TV 版。观看记录支持一键清空和批量删除；首页与搜索共用海报卡片；电视直播可在当前页选源、填写地址。"
+    }
+  }
+}
