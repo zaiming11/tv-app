@@ -10,6 +10,8 @@ import android.content.res.Configuration;
 import android.graphics.drawable.StateListDrawable;
 import android.graphics.Color;
 import android.media.AudioManager;
+import android.media.MediaPlayer;
+import java.io.File;
 import android.net.Uri;
 import android.os.Bundle;
 import org.json.JSONObject;
@@ -42,13 +44,27 @@ public final class PlayerActivity extends Activity {
     private final Runnable hideSwipeHint=()->{if(swipeHint!=null)swipeHint.setVisibility(View.GONE);};
     private boolean touchMode,dragging; private final Handler handler=new Handler(); private History history;
     private String uri,name,key,source; private boolean live; private Map<String,String> headers; private int offset,duration; private boolean ready,active,wantPlay=true,terminal,seekPending;
-    static final int NEXT_EPISODE=101;
-    private TvLive.Queue liveQueue;private int liveIndex,liveLine,lineTries,tuneGeneration;
+    private TvLive.Queue liveQueue;private int liveIndex,liveLine,tuneGeneration;
+    private VodRoutes.Playlist playlist;
+    private VodRoutes vodRoutes;private int vodLine,episodeIndex;
+    private final ArrayList<View> tools=new ArrayList<>();
+    private TextView previousEpisode,episodePicker,nextEpisode;
+    private final VodRoutes.Attempts attempts=new VodRoutes.Attempts();
+    private boolean cacheRoute,toolbarFocused,buffering;
+    private String failure="", pendingMessage="";
+    private LinearLayout actions;
+    private FrameLayout frame;
+    private TextView lineAction,actionHint;
+    private PlaybackIcon cacheAction;
+    private static final int MAX_WAIT_SECONDS=120;
+    private int lastFramePosition;
+    private long lastPositionChange;
+    private boolean stationSaved,started;
     private ExecutorService tuner;private Future<?> tuning;
     private LiveOverlay liveOverlay;private TextView numberBadge;
     private SharedPreferences livePrefs;
     private boolean reverseChannel,crossGroup;private int liveTimeout;
-    private static final int[] TIMEOUTS={5,10,12,15,20,30};
+    private static final int[] TIMEOUTS={5,10,12,15,20,30,60,MAX_WAIT_SECONDS};
     private final ArrayList<String> groupNames=new ArrayList<>();
     private final ArrayList<ArrayList<Integer>> groupIndices=new ArrayList<>();
     private final ArrayList<ArrayList<String>> groupLabels=new ArrayList<>();
@@ -57,15 +73,38 @@ public final class PlayerActivity extends Activity {
     private final Runnable tuneNumber=()->commitChannelNumber();
     private int drawnSecond=-1,drawnProgress=-1;
     private long hideAt,lastWrite,seekAt; private AlertDialog dialog;
-    private final Runnable timeout=()->{if(active&&!ready&&!terminal)problem();};
-    private final Runnable tick=new Runnable(){public void run(){if(!active||terminal)return;
-        if(ready){if(!dragging&&!swipeSeeking)renderPosition(position());if(!dragging&&!swipeSeeking&&wantPlay&&video.isPlaying()&&SystemClock.uptimeMillis()>hideAt)panel.setVisibility(View.GONE);
-            if(video.isPlaying()&&SystemClock.uptimeMillis()-lastWrite>5000)save();}
-        handler.postDelayed(this,500);
+    private final Runnable timeout=()->{if(active&&!terminal)problem("加载超时");};
+    private final Runnable tick=new Runnable(){public void run(){if(!active)return;
+        updateCacheAction();
+        if(ready&&!terminal){
+            int now=position();long elapsed=SystemClock.uptimeMillis();
+            if(!dragging&&!swipeSeeking)renderPosition(now);
+            if(now!=lastFramePosition){lastFramePosition=now;lastPositionChange=elapsed;
+                if(!buffering)playbackStarted();
+            }
+            if(wantPlay&&!seekPending&&(!started||!live||lastFramePosition>0)&&elapsed-lastPositionChange>waitMillis()){problem("缓冲超时");return;}
+            if(!dragging&&!swipeSeeking&&!toolbarFocused&&!buffering&&wantPlay&&video.isPlaying()&&elapsed>hideAt)panel.setVisibility(View.GONE);
+            if(video.isPlaying()&&elapsed-lastWrite>5000)save();
+        }
+        handler.postDelayed(this,400);
     }};
+    private long waitMillis(){return (liveQueue==null?MAX_WAIT_SECONDS:liveTimeout)*1000L;}
+    private void armTimeout(){handler.removeCallbacks(timeout);handler.postDelayed(timeout,waitMillis());}
+    private void playbackStarted(){
+        started=true;handler.removeCallbacks(timeout);
+        if(liveQueue!=null&&!stationSaved){stationSaved=true;livePrefs.edit().putString(TvBoxActivity.LAST_LIVE,liveQueue.channels.get(liveIndex).key).apply();}
+    }
     @Override public void onCreate(Bundle state){super.onCreate(state);fullscreen(this);setVolumeControlStream(AudioManager.STREAM_MUSIC);
-        uri=getIntent().getStringExtra("uri");name=getIntent().getStringExtra("name");source=getIntent().getStringExtra("source");if(uri==null){finish();return;}
-        key=getIntent().getStringExtra("key");boolean online=key!=null;if(!online)key=uri;live=getIntent().getBooleanExtra("live",false);
+        uri=getIntent().getStringExtra("uri");name=getIntent().getStringExtra("name");source=getIntent().getStringExtra("source");
+        playlist=VodRoutes.get(getIntent().getLongExtra("vodQueue",0));
+        key=getIntent().getStringExtra("key");live=getIntent().getBooleanExtra("live",false);
+        if(playlist!=null){
+            episodeIndex=state==null?getIntent().getIntExtra("episodeIndex",0):state.getInt("episodeIndex");
+            if(!playlist.has(episodeIndex))episodeIndex=0;
+            applyEpisode(episodeIndex);
+            vodLine=state==null?0:Math.max(0,Math.min(state.getInt("vodLine"),vodRoutes.routes.size()-1));
+        }else if(uri==null){Toast.makeText(this,"请返回重新选集",Toast.LENGTH_SHORT).show();finish();return;}
+        boolean online=key!=null;if(!online)key=uri;
         try{String raw=getIntent().getStringExtra("headers");if(raw!=null)headers=TvData.headers(new JSONObject(raw));}catch(Exception ignored){}
         if(live){
             liveQueue=TvLive.queue(getIntent().getLongExtra("liveQueue",0));
@@ -74,22 +113,31 @@ public final class PlayerActivity extends Activity {
                 liveLine=state!=null?state.getInt("liveLine"):0;
                 livePrefs=getSharedPreferences(TvBoxActivity.TV_PREFS,0);
                 reverseChannel=livePrefs.getBoolean("liveReverseChannel",false);crossGroup=livePrefs.getBoolean("liveCrossGroup",true);
-                liveTimeout=livePrefs.getInt("liveConnectSeconds",12);
-                if(liveTimeout<5||liveTimeout>30)liveTimeout=12;
-                collectGroups();applyChannel();tuner=Executors.newSingleThreadExecutor();
+                liveTimeout=livePrefs.getInt("liveConnectSeconds",MAX_WAIT_SECONDS);
+                if(liveTimeout<5||liveTimeout>MAX_WAIT_SECONDS)liveTimeout=MAX_WAIT_SECONDS;
+                collectGroups();applyChannel();
             }
         }
+        if(vodRoutes!=null||liveQueue!=null)tuner=Executors.newFixedThreadPool(2);
+        if(!live&&online)cacheRoute=EpisodeCache.ready(this,key)!=null&&(state==null||state.getBoolean("cacheRoute",true));
         history=new History(this,online);History.Entry e=live?null:history.get(key);offset=state!=null?state.getInt("offset"):e==null?0:e.position;wantPlay=state==null||state.getBoolean("play");
-        FrameLayout frame=new FrameLayout(this);frame.setBackgroundColor(Color.BLACK);setContentView(frame);
+        UiModeManager modes=(UiModeManager)getSystemService(UI_MODE_SERVICE);PackageManager pm=getPackageManager();
+        touchMode=pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)&&!pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+            &&(modes==null||modes.getCurrentModeType()!=Configuration.UI_MODE_TYPE_TELEVISION);
+        frame=new FrameLayout(this);frame.setBackgroundColor(Color.BLACK);frame.setFocusableInTouchMode(true);
         video=new VideoView(this);video.setFocusable(false);frame.addView(video,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
         View tapArea=new View(this);tapArea.setContentDescription(liveQueue!=null?"轻点选择频道，上下滑动换台":"显示或隐藏播放控制");
         tapArea.setOnClickListener(v->{if(liveQueue!=null)toggleChannels();else tapVideo();});
         if(liveQueue!=null)bindLiveSwipe(tapArea);
         tapArea.setFocusable(false);frame.addView(tapArea,new FrameLayout.LayoutParams(-1,-1));
+        // Keep the surface centered in the display; only the controls avoid the camera cutout.
+        FrameLayout controls=new FrameLayout(this);frame.addView(controls,new FrameLayout.LayoutParams(-1,-1));
+        if(touchMode&&android.os.Build.VERSION.SDK_INT>=28)allowPhoneCutout(controls);
+        setContentView(frame);frame.requestFocus();
         boolean compact=getResources().getConfiguration().screenHeightDp<435;
-        center=text(this,"正在打开影片…",24,INK,true);center.setGravity(Gravity.CENTER);center.setBackground(shape(this,0xe0202e35,0));pad(center,20,12);frame.addView(center,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
-        panel=new LinearLayout(this);panel.setOrientation(1);pad(panel,compact?19:36,compact?9:14);panel.setBackgroundColor(0xf017242d);panel.setClickable(true);panel.setFocusable(false);
-        frame.addView(panel,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+        center=text(this,"正在打开影片…",24,INK,true);center.setGravity(Gravity.CENTER);center.setBackground(shape(this,0xe0202e35,0));pad(center,20,12);controls.addView(center,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
+        panel=new LinearLayout(this);panel.setOrientation(1);pad(panel,compact?19:36,compact?9:14);panel.setBackgroundColor(0xf3101a22);panel.setClickable(true);panel.setFocusable(false);
+        controls.addView(panel,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
         title=text(this,name,compact?20:24,INK,true);title.setSingleLine();title.setEllipsize(TextUtils.TruncateAt.END);panel.addView(title);
         LinearLayout line=new LinearLayout(this);line.setGravity(Gravity.CENTER_VERTICAL);panel.addView(line,-1,dp(this,compact?27:36));
         status=text(this,"正在读取",compact?14:17,GOLD,true);status.setSingleLine();status.setEllipsize(TextUtils.TruncateAt.END);line.addView(status,new LinearLayout.LayoutParams(0,-2,1));
@@ -111,9 +159,6 @@ public final class PlayerActivity extends Activity {
         touchToggle=touchButton(liveQueue==null?"暂停":"频道",()->{if(liveQueue!=null)toggleChannels();else if(ready&&!terminal)playback(!wantPlay);},true);
         if(!live)touchForwards=touchButton("快进 10 秒",()->skip(10000),false);
         else if(liveQueue!=null){touchButton("上一台",()->changeChannel(-1),false);touchButton("下一台",()->changeChannel(1),false);touchButton("设置",this::toggleLiveOptions,false);}
-        UiModeManager modes=(UiModeManager)getSystemService(UI_MODE_SERVICE);PackageManager pm=getPackageManager();
-        touchMode=pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)&&!pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
-            &&(modes==null||modes.getCurrentModeType()!=Configuration.UI_MODE_TYPE_TELEVISION);
         if(touchMode&&!live){
             tapArea.setContentDescription("轻点显示或隐藏播放控制；左侧上下滑调亮度，右侧上下滑调音量，左右滑调进度");
             keys.setText("左侧上下滑：亮度   ·   右侧上下滑：音量   ·   左右滑：进度");
@@ -122,29 +167,96 @@ public final class PlayerActivity extends Activity {
             pad(swipeHint,16,9);swipeHint.setBackground(shape(this,0xf017242d,8));swipeHint.setVisibility(View.GONE);
             swipeHint.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             FrameLayout.LayoutParams hintFrame=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL);
-            hintFrame.topMargin=dp(this,24);frame.addView(swipeHint,hintFrame);
+            hintFrame.topMargin=dp(this,24);controls.addView(swipeHint,hintFrame);
             bindVodSwipe(tapArea);
         }
         if(liveQueue!=null){
             keys.setText("↑↓ 换台   ·   ←→ 切线路   ·   确定 频道   ·   菜单 设置");
             numberBadge=text(this,"",30,GOLD,true);pad(numberBadge,19,10);numberBadge.setBackground(shape(this,0xed101a22,0));
             numberBadge.setVisibility(View.GONE);FrameLayout.LayoutParams digitFrame=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.RIGHT);
-            digitFrame.setMargins(0,dp(this,24),dp(this,30),0);frame.addView(numberBadge,digitFrame);
-            liveOverlay=new LiveOverlay(this);frame.addView(liveOverlay,new FrameLayout.LayoutParams(-1,-1));
+            digitFrame.setMargins(0,dp(this,24),dp(this,30),0);controls.addView(numberBadge,digitFrame);
+            liveOverlay=new LiveOverlay(this);controls.addView(liveOverlay,new FrameLayout.LayoutParams(-1,-1));
         }
+        if(liveQueue!=null||online)createActions(compact,online);
         syncControls();
-        video.setOnPreparedListener(mp->{if(!active||terminal)return;handler.removeCallbacks(timeout);ready=true;if(liveQueue!=null)getSharedPreferences(TvBoxActivity.TV_PREFS,0).edit().putString(TvBoxActivity.LAST_LIVE,liveQueue.channels.get(liveIndex).key).apply();duration=video.getDuration();bar.setMax(Math.max(1,duration));touchProgress.setMax(Math.max(1,duration));if(offset>0&&duration>0)seek(Math.min(offset,duration-1));if(wantPlay)video.start();update();reveal();});
-        video.setOnCompletionListener(mp->{if(!active||!ready||terminal)return;if(liveQueue!=null){problem();return;}clearVodSwipe();terminal=true;ready=false;syncControls();if(!live)history.save(key,name,0,duration,true);offset=0;handler.removeCallbacks(tick);screen(false);center.setVisibility(View.GONE);
-            boolean next=getIntent().getBooleanExtra("next",false);
+        video.setOnPreparedListener(mp->{
+            if(!active||terminal)return;
+            ready=true;duration=video.getDuration();
+            bar.setMax(Math.max(1,duration));touchProgress.setMax(Math.max(1,duration));
+            if(offset>0&&duration>0)seek(Math.min(offset,duration-1));
+            lastFramePosition=position();lastPositionChange=SystemClock.uptimeMillis();
+            if(wantPlay)video.start();else handler.removeCallbacks(timeout);
+            update();reveal();
+        });
+        if(android.os.Build.VERSION.SDK_INT>=21)video.setOnInfoListener((mp,what,extra)->{
+            if(!active||terminal)return true;
+            if(what==MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START)playbackStarted();
+            if(what==MediaPlayer.MEDIA_INFO_BUFFERING_START&&wantPlay){
+                buffering=true;armTimeout();center.setText("正在缓冲…");center.setVisibility(View.VISIBLE);
+            }else if(what==MediaPlayer.MEDIA_INFO_BUFFERING_END){
+                buffering=false;lastPositionChange=SystemClock.uptimeMillis();if(ready)update();
+            }
+            return true;
+        });
+        video.setOnCompletionListener(mp->{if(!active||!ready||terminal)return;if(liveQueue!=null){problem("直播线路中断");return;}clearVodSwipe();terminal=true;ready=false;syncControls();if(!live)history.save(key,name,0,duration,true);offset=0;handler.removeCallbacks(tick);screen(false);center.setVisibility(View.GONE);
+            boolean next=playlist!=null&&playlist.has(episodeIndex+1);
             AlertDialog.Builder end=new AlertDialog.Builder(this).setTitle(live?"频道已停止播放":"影片已播完").setMessage(name).setOnCancelListener(d->finish());
-            if(next)end.setPositiveButton("下一集",(d,w)->{setResult(NEXT_EPISODE);finish();}).setNegativeButton("返回选集",(d,w)->finish());
-            else end.setPositiveButton("返回选片",(d,w)->finish()).setNegativeButton(live?"重新打开":"再看一次",(d,w)->load(true));dialog=end.show();});
-        video.setOnErrorListener((mp,w,x)->{if(active&&!terminal)problem();return true;});
+            if(next)end.setPositiveButton("下一集",(d,w)->selectEpisode(episodeIndex+1)).setNegativeButton("返回选集",(d,w)->finish());
+            else end.setPositiveButton("返回选片",(d,w)->finish()).setNegativeButton(live?"重新打开":"再看一次",(d,w)->{attempts.reset();failure="";load(true);});
+            dialog=end.show();});
+        video.setOnErrorListener((mp,w,x)->{if(active&&!terminal)problem("当前线路不可用");return true;});
+    }
+    @android.annotation.TargetApi(28)
+    private void allowPhoneCutout(FrameLayout controls){
+        WindowManager.LayoutParams attrs=getWindow().getAttributes();
+        attrs.layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        getWindow().setAttributes(attrs);
+        controls.setOnApplyWindowInsetsListener((view,insets)->{
+            android.view.DisplayCutout cutout=insets.getDisplayCutout();
+            if(cutout==null)view.setPadding(0,0,0,0);
+            else view.setPadding(cutout.getSafeInsetLeft(),cutout.getSafeInsetTop(),cutout.getSafeInsetRight(),cutout.getSafeInsetBottom());
+            return insets;
+        });
     }
     private void screen(boolean on){if(on)getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}
-    private void load(boolean replay){clearChannelNumber();clearVodSwipe();handler.removeCallbacksAndMessages(null);ready=false;terminal=false;seekPending=false;dragging=false;drawnSecond=drawnProgress=-1;if(replay){offset=0;wantPlay=true;}center.setText(live?"正在打开频道…":"正在打开影片…");center.setVisibility(View.VISIBLE);panel.setVisibility(View.VISIBLE);status.setText("正在读取");clock.setText("");bar.setProgress(0);touchProgress.setProgress(0);syncControls();
-        if(liveQueue!=null){prepareLive();return;}
-        try{setSource();handler.postDelayed(timeout,25000);handler.post(tick);}catch(RuntimeException e){problem();}}
+    private void load(boolean replay){
+        clearChannelNumber();clearVodSwipe();handler.removeCallbacksAndMessages(null);
+        if(tuning!=null)tuning.cancel(true);
+        int token=++tuneGeneration;ready=false;terminal=false;buffering=false;started=false;stationSaved=false;
+        video.stopPlayback();seekPending=false;dragging=false;duration=0;drawnSecond=drawnProgress=-1;
+        if(replay){offset=0;wantPlay=true;}
+        String opening=pendingMessage.isEmpty()?(live?"正在打开频道…":"正在打开影片…"):pendingMessage;
+        pendingMessage="";center.setText(opening);center.setVisibility(View.VISIBLE);status.setText(opening);
+        clock.setText("");bar.setProgress(0);touchProgress.setProgress(0);
+        if(vodRoutes!=null)source=vodRoutes.site+" / "+vodRoutes.routes.get(vodLine).line.name;
+        syncControls();reveal();armTimeout();handler.post(tick);
+        if(cacheRoute){
+            File cached=EpisodeCache.ready(this,key);
+            if(cached==null){problem("本机缓存已不存在");return;}
+            uri=Uri.fromFile(cached).toString();headers=null;source="本机缓存";
+        }else if(liveQueue!=null||vodRoutes!=null){
+            final VodRoutes viewing=vodRoutes;
+            final VodRoutes.Route route=viewing==null?null:viewing.routes.get(vodLine);
+            final TvData.Link channel=liveQueue==null?null:liveQueue.channels.get(liveIndex).lines.get(liveLine);
+            tuning=tuner.submit(()->{
+                TvData.Media media=null;String reason="当前线路不可用";
+                try{media=route!=null?viewing.resolver.resolve(route.line,route.episode):
+                    new TvEngine(this).prepare(new TvData.Media(channel.url,TvData.headerObject(channel.raw)),"");}
+                catch(TvCloudLogin.AuthRequired auth){reason=auth.getMessage();}
+                catch(Exception|LinkageError e){android.util.Log.w("PlayerActivity","Playback resolution failed: "+e.getClass().getSimpleName());}
+                final TvData.Media result=media;final String message=reason;
+                handler.post(()->{
+                    if(!active||terminal||token!=tuneGeneration)return;
+                    if(result==null){problem(message);return;}
+                    uri=result.url;headers=TvData.headers(result.headers);openSource();
+                });
+            });return;
+        }
+        openSource();
+    }
+    private void openSource(){
+        try{setSource();}catch(RuntimeException error){problem("当前线路不可用");}
+    }
     private void setSource(){
         Uri address=Uri.parse(uri);
         if(android.os.Build.VERSION.SDK_INT>=21){video.setVideoURI(address,headers);return;}
@@ -153,19 +265,29 @@ public final class PlayerActivity extends Activity {
         }catch(Exception ignored){} // Some KitKat firmwares expose the two-argument API only internally.
         video.setVideoURI(address);
     }
-    private void problem(){
-        clearVodSwipe();
-        if(liveQueue!=null){
-            int count=liveQueue.channels.get(liveIndex).lines.size();
-            if(++lineTries<Math.min(count,3)){liveLine=(liveLine+1)%count;applyChannel();load(false);return;}
-            terminal=true;ready=false;video.stopPlayback();handler.removeCallbacksAndMessages(null);syncControls();screen(false);center.setVisibility(View.GONE);
-            dialog=new AlertDialog.Builder(this).setTitle("当前频道暂时无法播放").setMessage(name)
-                .setPositiveButton("选择频道",(d,w)->showChannels()).setNeutralButton("重试",(d,w)->tune(liveIndex,liveLine)).setNegativeButton("退出直播",(d,w)->finish()).show();return;
-        }
-        terminal=true;ready=false;syncControls();video.stopPlayback();handler.removeCallbacksAndMessages(null);screen(false);center.setVisibility(View.GONE);
-        dialog=new AlertDialog.Builder(this).setTitle("这部影片暂时无法播放").setMessage("请检查网络或 U 盘是否连接，也可以换个线路重试。若只有此影片失败，可能是机顶盒不支持它的编码。").setPositiveButton("返回选片",(d,w)->finish()).setNegativeButton("重试",(d,w)->load(false)).setOnCancelListener(d->finish()).show();}
+    private void problem(String reason){
+        if(!active||terminal)return;
+        if(ready&&!live)save();
+        if(reason!=null&&(reason.contains("会话")||reason.contains("登录")))failure=reason;
+        int next=-1;
+        if(cacheRoute&&vodRoutes!=null){cacheRoute=false;next=vodLine;}
+        else if(liveQueue!=null){next=attempts.next(liveLine,liveQueue.channels.get(liveIndex).lines.size());if(next>=0){liveLine=next;applyChannel();}}
+        else if(vodRoutes!=null){next=attempts.next(vodLine,vodRoutes.routes.size());if(next>=0)vodLine=next;}
+        if(next>=0){pendingMessage="正在尝试下一条线路…";load(false);return;}
+        terminal=true;ready=false;video.stopPlayback();handler.removeCallbacks(timeout);
+        if(tuning!=null)tuning.cancel(true);
+        syncControls();screen(false);center.setVisibility(View.GONE);
+        String detail=failure.isEmpty()?reason:failure;
+        AlertDialog.Builder error=new AlertDialog.Builder(this)
+            .setTitle(live?"当前频道暂时无法播放":"这部影片暂时无法播放")
+            .setMessage((detail==null?"暂无可用线路":detail)+"。请检查网络或换一个片源。")
+            .setNegativeButton("返回",(d,w)->finish()).setPositiveButton("重试",(d,w)->{attempts.reset();failure="";load(false);});
+        if(liveQueue!=null)error.setNeutralButton("选择频道",(d,w)->showChannels());
+        else if(vodRoutes!=null&&vodRoutes.routes.size()>1)error.setNeutralButton("选择线路",(d,w)->showVodLines());
+        dialog=error.show();
+    }
     private int position(){int p=Math.max(0,video.getCurrentPosition());if(seekPending){if(Math.abs(p-offset)<1500||SystemClock.uptimeMillis()-seekAt>2500)seekPending=false;else return offset;}return p;}
-    private void seek(int target){target=Math.max(0,Math.min(target,duration-1));offset=target;seekPending=true;seekAt=SystemClock.uptimeMillis();video.seekTo(target);renderPosition(target);}
+    private void seek(int target){target=Math.max(0,Math.min(target,duration-1));offset=target;seekPending=true;seekAt=SystemClock.uptimeMillis();lastPositionChange=seekAt;video.seekTo(target);renderPosition(target);}
     private void showClock(int p){if(drawnSecond!=p/1000){drawnSecond=p/1000;clock.setText(live?"直播":MediaRules.time(p)+"   /   "+MediaRules.time(duration));}}
     private void renderPosition(int p){
         showClock(p);
@@ -181,11 +303,154 @@ public final class PlayerActivity extends Activity {
         colors.addState(new int[]{},shape(this,primary?GOLD:0xff2a3d47,0));v.setBackground(colors);v.setOnClickListener(w->click.run());
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-1,1);if(touchControls.getChildCount()>0)lp.leftMargin=dp(this,6);touchControls.addView(v,lp);return v;
     }
+    private void createActions(boolean compact,boolean online){
+        actions=new LinearLayout(this);actions.setGravity(Gravity.CENTER_VERTICAL|Gravity.END);
+        LinearLayout.LayoutParams row=new LinearLayout.LayoutParams(-1,dp(this,48));row.topMargin=dp(this,6);
+        panel.addView(actions,panel.indexOfChild(keys),row);
+        if(playlist!=null&&playlist.labels.size()>1){
+            previousEpisode=tool("上一集",compact,()->selectEpisode(episodeIndex-1));
+            episodePicker=tool("选集",compact,this::showEpisodes);
+            nextEpisode=tool("下一集",compact,()->selectEpisode(episodeIndex+1));
+        }
+        if(vodRoutes!=null||liveQueue!=null){
+            lineAction=tool("线路",compact,()->{if(liveQueue!=null)toggleLiveOptions();else showVodLines();});
+            lineAction.setContentDescription("切换播放线路");
+        }
+        if(!live&&online){
+            cacheAction=new PlaybackIcon(this);addAction(cacheAction,52);
+            cacheAction.setOnClickListener(v->openCache());
+        }
+        actionHint=text(this,"",compact?14:16,MUTED,false);actionHint.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+        actionHint.setSingleLine();actionHint.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams hintSize=new LinearLayout.LayoutParams(-1,-2);hintSize.topMargin=dp(this,5);
+        panel.addView(actionHint,panel.indexOfChild(keys),hintSize);actionHint.setVisibility(View.GONE);
+        if(!live&&!touchMode)keys.setText("确定 播放 / 暂停   ·   左右 快退 / 快进   ·   下键 播放工具");
+        updateCacheAction();
+    }
+    private TextView tool(String label,boolean compact,Runnable click){
+        TextView button=Ui.button(this,label);button.setTextSize(compact?15:17);button.setGravity(Gravity.CENTER);
+        pad(button,compact?8:12,0);button.setSingleLine();
+        addAction(button,compact?68:88);button.setOnClickListener(v->click.run());return button;
+    }
+    private void addAction(View button,int width){
+        LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(dp(this,width),-1);size.leftMargin=dp(this,8);
+        button.setFocusableInTouchMode(true);actions.addView(button,size);tools.add(button);
+        button.setOnFocusChangeListener((v,focused)->{
+            if(v instanceof TextView)Ui.style((TextView)v,false);
+            if(focused){toolbarFocused=!live;reveal();}
+            updateCacheAction();
+        });
+    }
+    private void applyEpisode(int index){
+        VodRoutes.Selection selected=playlist.open.episode(index);
+        episodeIndex=index;name=selected.title;key=selected.key;vodRoutes=selected.routes;
+        selected.remember.run();
+    }
+    private void selectEpisode(int index){
+        if(playlist==null||!playlist.has(index)||index==episodeIndex)return;
+        if(ready)save();
+        VodRoutes.Route old=vodRoutes.routes.get(vodLine);
+        applyEpisode(index);vodLine=0;
+        for(int i=0;i<vodRoutes.routes.size();i++)if(vodRoutes.routes.get(i).line==old.line){vodLine=i;break;}
+        History.Entry saved=history.get(key);offset=saved==null?0:saved.position;
+        cacheRoute=EpisodeCache.ready(this,key)!=null;
+        if(title!=null)title.setText(name);
+        attempts.reset();failure="";wantPlay=true;load(false);
+    }
+    private void showEpisodes(){
+        if(playlist==null||playlist.labels.size()<2)return;
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("选集")
+            .setSingleChoiceItems(playlist.labels.toArray(new String[0]),episodeIndex,(window,index)->{
+                window.dismiss();selectEpisode(index);
+            }).setNegativeButton("返回",null).create();
+        dialog=d;d.setOnDismissListener(v->reveal());d.show();d.getListView().setSelection(episodeIndex);
+    }
+    private boolean hasLines(){return liveQueue!=null?liveQueue.channels.get(liveIndex).lines.size()>1:
+        vodRoutes!=null&&(vodRoutes.routes.size()>1||EpisodeCache.ready(this,key)!=null);}
+    private void updateCacheAction(){
+        if(actionHint==null)return;
+        if(episodePicker!=null){
+            String description="选集，当前 "+playlist.labels.get(episodeIndex);
+            if(!description.equals(episodePicker.getContentDescription()))episodePicker.setContentDescription(description);
+            enable(previousEpisode,playlist.has(episodeIndex-1));enable(nextEpisode,playlist.has(episodeIndex+1));
+            if(toolbarFocused&&getCurrentFocus()!=null&&!getCurrentFocus().isEnabled())episodePicker.requestFocus();
+        }
+        if(lineAction!=null){
+            boolean show=hasLines();if(!show&&lineAction.hasFocus()){toolbarFocused=false;frame.requestFocus();}
+            lineAction.setVisibility(show?View.VISIBLE:View.GONE);
+        }
+        if(cacheAction==null){actions.setVisibility(lineAction!=null&&hasLines()?View.VISIBLE:View.GONE);return;}
+        EpisodeCache.Task task=EpisodeCache.running(key);boolean cached=EpisodeCache.ready(this,key)!=null;
+        boolean supported=ready&&!cacheRoute&&!EpisodeCache.readSource(uri).isEmpty();
+        boolean show=cached||task!=null||vodRoutes!=null;
+        cacheAction.setVisibility(show?View.VISIBLE:View.GONE);
+        actions.setVisibility(show||episodePicker!=null||hasLines()?View.VISIBLE:View.GONE);
+        int percent=task==null||task.total<=0?0:(int)(100L*task.received/task.total);
+        String hint=task!=null?(task.cancel?"正在取消缓存…":task.total<=0?"正在连接片源…  ·  按确定取消":"缓存 "+Math.min(99,percent)+"%  ·  按确定取消"):
+            cached?"本集已缓存":supported?"缓存本集 · 仅 Wi-Fi":ready?"当前线路不支持缓存":"播放就绪后可检查缓存";
+        cacheAction.mode(task!=null?PlaybackIcon.CANCEL:cached?PlaybackIcon.READY:PlaybackIcon.DOWNLOAD);
+        String label=task!=null?"取消缓存":cached?"管理本集缓存":"缓存本集";
+        if(!label.contentEquals(cacheAction.getContentDescription()==null?"":cacheAction.getContentDescription()))cacheAction.setContentDescription(label);
+        String error=EpisodeCache.error(key);
+        boolean focused=cacheAction.hasFocus();
+        String text=task!=null||cached||focused?(task==null&&!cached&&!error.isEmpty()?error:hint):"";
+        if(!text.contentEquals(actionHint.getText()))actionHint.setText(text);
+        actionHint.setVisibility(text.isEmpty()?View.GONE:View.VISIBLE);
+    }
+    private void openCache(){
+        if(EpisodeCache.running(key)!=null){EpisodeCache.cancel(key);reveal();updateCacheAction();return;}
+        if(EpisodeCache.ready(this,key)!=null){
+            showDialog(new AlertDialog.Builder(this).setTitle("本集已缓存").setMessage("可以离线观看。删除缓存不会删除观看记录。")
+                .setNegativeButton("返回",null).setPositiveButton("删除缓存",(d,w)->{
+                    if(cacheRoute){if(ready)save();video.stopPlayback();ready=false;}
+                    if(!EpisodeCache.remove(this,key))Toast.makeText(this,"无法删除缓存",Toast.LENGTH_SHORT).show();
+                    if(cacheRoute){finish();return;}updateCacheAction();
+                }));return;
+        }
+        if(!ready){Toast.makeText(this,"请等视频打开后再缓存",Toast.LENGTH_SHORT).show();return;}
+        try{EpisodeCache.start(this,key,name,uri,headers);}
+        catch(java.io.IOException e){Toast.makeText(this,e.getMessage(),Toast.LENGTH_SHORT).show();}
+        reveal();updateCacheAction();
+    }
+    private void showDialog(AlertDialog.Builder builder){
+        dialog=builder.create();dialog.setOnDismissListener(d->reveal());dialog.show();
+    }
+    private void showVodLines(){
+        if(!hasLines())return;
+        boolean cached=EpisodeCache.ready(this,key)!=null;
+        int shift=cached?1:0;String[] names=new String[vodRoutes.routes.size()+shift];
+        if(cached)names[0]="本机缓存";
+        for(int i=0;i<vodRoutes.routes.size();i++)names[i+shift]=vodRoutes.routes.get(i).line.name;
+        showDialog(new AlertDialog.Builder(this).setTitle("播放线路").setNegativeButton("返回",null)
+            .setSingleChoiceItems(names,cacheRoute?0:vodLine+shift,(d,i)->{
+                d.dismiss();boolean local=cached&&i==0;
+                if(local==cacheRoute&&(local||i-shift==vodLine)&&!terminal)return;
+                if(ready)save();cacheRoute=local;if(!local)vodLine=i-shift;
+                attempts.reset();failure="";load(false);
+            }));
+    }
+    private boolean showToolbar(){
+        reveal();
+        View target=eligible(episodePicker)?episodePicker:null;
+        if(target==null)for(View candidate:tools)if(eligible(candidate)){target=candidate;break;}
+        if(target==null)return false;
+        final View requested=target;
+        if(!requested.requestFocus())requested.post(()->{if(active&&eligible(requested))requested.requestFocus();});
+        return true;
+    }
+    private boolean eligible(View view){return view!=null&&view.isShown()&&view.isEnabled();}
+    private void moveTool(int step){
+        int index=tools.indexOf(getCurrentFocus());
+        for(int i=index+step;i>=0&&i<tools.size();i+=step){View target=tools.get(i);if(eligible(target)){target.requestFocus();return;}}
+    }
+    private void closeToolbar(){
+        toolbarFocused=false;frame.requestFocus();reveal();
+    }
     private void syncControls(){
         bar.setVisibility(!live&&!touchMode?View.VISIBLE:View.GONE);keys.setVisibility(!touchMode||swipeHint!=null?View.VISIBLE:View.GONE);
         touchControls.setVisibility(touchMode?View.VISIBLE:View.GONE);touchProgress.setVisibility(touchMode&&!live?View.VISIBLE:View.GONE);
         touchProgress.setEnabled(canSeek());enable(touchToggle,liveQueue!=null||ready&&!terminal);enable(touchBackwards,canSeek());enable(touchForwards,canSeek());
-        touchToggle.setText(liveQueue!=null?"频道":wantPlay?"暂停":"播放");
+        touchToggle.setText(liveQueue!=null?"频道":wantPlay?"暂停":"播放");updateCacheAction();
     }
     private static void enable(View v,boolean enabled){if(v!=null){v.setEnabled(enabled);v.setAlpha(enabled?1f:.52f);}}
     private void tapVideo(){
@@ -196,7 +461,11 @@ public final class PlayerActivity extends Activity {
     private void save(){if(ready&&!terminal){offset=position();if(!live)history.save(key,name,offset,duration,false);lastWrite=SystemClock.uptimeMillis();}}
     private void update(){screen(wantPlay);center.setText("已暂停");center.setVisibility(wantPlay||swipeHint!=null?View.GONE:View.VISIBLE);status.setText((wantPlay?"播放中":"已暂停")+(source==null||source.isEmpty()?"":"   ·   "+source));syncControls();}
     private void reveal(){panel.setVisibility(View.VISIBLE);hideAt=SystemClock.uptimeMillis()+4500;}
-    private void playback(boolean play){wantPlay=play;if(play)video.start();else{video.pause();save();}update();reveal();}
+    private void playback(boolean play){
+        wantPlay=play;lastPositionChange=SystemClock.uptimeMillis();
+        if(play){video.start();armTimeout();}else{buffering=false;handler.removeCallbacks(timeout);video.pause();save();}
+        update();reveal();
+    }
     @Override public boolean dispatchKeyEvent(KeyEvent e){int key=e.getKeyCode();boolean toggle=key==23||key==KeyEvent.KEYCODE_ENTER||key==KeyEvent.KEYCODE_NUMPAD_ENTER||key==KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE||key==KeyEvent.KEYCODE_SPACE;
         boolean left=key==KeyEvent.KEYCODE_DPAD_LEFT||key==KeyEvent.KEYCODE_MEDIA_REWIND,right=key==KeyEvent.KEYCODE_DPAD_RIGHT||key==KeyEvent.KEYCODE_MEDIA_FAST_FORWARD;
         if(liveQueue!=null){
@@ -222,6 +491,23 @@ public final class PlayerActivity extends Activity {
                 }return true;
             }
         }
+        if(!live&&playlist!=null&&(key==KeyEvent.KEYCODE_MEDIA_PREVIOUS||key==KeyEvent.KEYCODE_MEDIA_NEXT)){
+            if(e.getAction()==KeyEvent.ACTION_UP)selectEpisode(episodeIndex+(key==KeyEvent.KEYCODE_MEDIA_NEXT?1:-1));return true;
+        }
+        if(!live&&actions!=null){
+            boolean down=key==KeyEvent.KEYCODE_DPAD_DOWN,up=key==KeyEvent.KEYCODE_DPAD_UP,menu=key==KeyEvent.KEYCODE_MENU;
+            if(toolbarFocused){
+                if(up||menu){if(e.getAction()==KeyEvent.ACTION_DOWN)closeToolbar();return true;}
+                if(left||right){
+                    if(e.getAction()==KeyEvent.ACTION_DOWN){
+                        moveTool(left?-1:1);
+                    }return true;
+                }
+                if(toggle){if(e.getAction()==KeyEvent.ACTION_UP){View focused=getCurrentFocus();if(tools.contains(focused)&&eligible(focused))focused.performClick();}return true;}
+                if(down)return true;
+            }
+            if(down||menu){if(e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0)showToolbar();return true;}
+        }
         if(!terminal&&(toggle||left||right||key==KeyEvent.KEYCODE_MEDIA_PLAY||key==KeyEvent.KEYCODE_MEDIA_PAUSE||key==KeyEvent.KEYCODE_DPAD_UP||key==KeyEvent.KEYCODE_DPAD_DOWN)){
             if(e.getAction()==KeyEvent.ACTION_DOWN&&ready){if((left||right)&&!live&&duration>0){if(e.getRepeatCount()%4==0)skip(left?-10000:10000);}else if(e.getRepeatCount()==0){if(toggle)playback(!wantPlay);else if(key==KeyEvent.KEYCODE_MEDIA_PLAY)playback(true);else if(key==KeyEvent.KEYCODE_MEDIA_PAUSE)playback(false);}reveal();}return true;
         }return super.dispatchKeyEvent(e);
@@ -231,7 +517,7 @@ public final class PlayerActivity extends Activity {
         name=channel.name;source=channel.group+" · 线路 "+(liveLine+1)+"/"+channel.lines.size();uri=line.url;
         headers=TvData.headers(TvData.headerObject(line.raw));if(title!=null)title.setText(name);
     }
-    private void tune(int channel,int line){liveIndex=channel;liveLine=line;lineTries=0;wantPlay=true;applyChannel();load(false);}
+    private void tune(int channel,int line){liveIndex=channel;liveLine=line;attempts.reset();failure="";wantPlay=true;applyChannel();load(false);}
     private void collectGroups(){
         LinkedHashMap<String,Integer> groups=new LinkedHashMap<>();
         for(int i=0;i<liveQueue.channels.size();i++){
@@ -259,19 +545,6 @@ public final class PlayerActivity extends Activity {
         int target=Integer.parseInt(digits)-1;clearChannelNumber();
         if(target>=0&&target<liveQueue.channels.size()){if(target!=liveIndex)tune(target,0);else reveal();}
         else Toast.makeText(this,"没有这个频道编号",Toast.LENGTH_SHORT).show();
-    }
-    private void prepareLive(){
-        if(tuning!=null)tuning.cancel(true);int token=++tuneGeneration;video.stopPlayback();
-        TvData.Link line=liveQueue.channels.get(liveIndex).lines.get(liveLine);
-        tuning=tuner.submit(()->{
-            TvData.Media prepared=null;try{prepared=new TvEngine(this).prepare(new TvData.Media(line.url,TvData.headerObject(line.raw)),"");}catch(Exception|LinkageError ignored){}
-            TvData.Media resolved=prepared;runOnUiThread(()->{
-                if(!active||terminal||token!=tuneGeneration)return;
-                if(resolved==null){problem();return;}
-                uri=resolved.url;headers=TvData.headers(resolved.headers);
-                try{setSource();}catch(RuntimeException e){problem();}
-            });
-        });handler.postDelayed(timeout,liveTimeout*1000L);handler.post(tick);
     }
     private void bindVodSwipe(View surface){
         AudioManager audio=(AudioManager)getSystemService(AUDIO_SERVICE);
@@ -413,6 +686,7 @@ public final class PlayerActivity extends Activity {
         });
     }
     @Override public void onBackPressed(){
+        if(toolbarFocused){closeToolbar();return;}
         if(liveOverlay!=null){
             if(liveOverlay.kind()!=LiveOverlay.CLOSED){liveOverlay.close();exitLiveAt=0;return;}
             if(!digits.isEmpty()){clearChannelNumber();return;}
@@ -421,9 +695,9 @@ public final class PlayerActivity extends Activity {
         }
         super.onBackPressed();
     }
-    @Override protected void onResume(){super.onResume();if(uri==null)return;active=true;if(!terminal)load(false);}
+    @Override protected void onResume(){super.onResume();if(uri==null&&vodRoutes==null)return;active=true;if(!terminal)load(false);}
     @Override protected void onPause(){active=false;clearChannelNumber();clearVodSwipe();exitLiveAt=0;tuneGeneration++;if(tuning!=null)tuning.cancel(true);handler.removeCallbacksAndMessages(null);if(ready){video.pause();save();}ready=false;video.stopPlayback();screen(false);super.onPause();}
-    @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putInt("offset",ready?position():offset);b.putBoolean("play",wantPlay);b.putInt("liveIndex",liveIndex);b.putInt("liveLine",liveLine);}
-    @Override protected void onDestroy(){if(tuner!=null)tuner.shutdownNow();if(liveQueue!=null&&isFinishing())TvLive.close(liveQueue.id);handler.removeCallbacksAndMessages(null);if(dialog!=null)dialog.dismiss();super.onDestroy();}
+    @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putInt("offset",ready?position():offset);b.putBoolean("play",wantPlay);b.putInt("liveIndex",liveIndex);b.putInt("liveLine",liveLine);b.putInt("vodLine",vodLine);b.putInt("episodeIndex",episodeIndex);b.putBoolean("cacheRoute",cacheRoute);}
+    @Override protected void onDestroy(){if(tuner!=null)tuner.shutdownNow();if(liveQueue!=null&&isFinishing())TvLive.close(liveQueue.id);if(playlist!=null&&isFinishing())VodRoutes.close(playlist.id);handler.removeCallbacksAndMessages(null);if(dialog!=null)dialog.dismiss();super.onDestroy();}
     @Override public void onWindowFocusChanged(boolean f){super.onWindowFocusChanged(f);if(f)fullscreen(this);}
 }

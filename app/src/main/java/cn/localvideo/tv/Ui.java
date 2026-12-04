@@ -12,6 +12,12 @@ import android.widget.TextView;
 
 final class Ui {
     static final int BG=0xff101a22, PANEL=0xff1c2a34, INK=0xfff7f4ed, MUTED=0xffb2c3c9, GOLD=0xffffd48a, DARK=0xff15212b;
+    static final int RAIL=0xff17252e, SELECTED=0xff273943;
+    static Drawable railSurface(Context c){return shape(c,RAIL,0xff263740);}
+    static void navStyle(TextView v,boolean current){
+        boolean focus=v.hasFocus();v.setBackground(shape(v.getContext(),focus?GOLD:current?SELECTED:0x00000000,current&&!focus?0xff53636b:0));
+        v.setTextColor(focus?DARK:current?INK:MUTED);
+    }
     static int dp(Context c,int d){return Math.round(d*c.getResources().getDisplayMetrics().density);}
     static void pad(View v,int x,int y){int h=dp(v.getContext(),x),w=dp(v.getContext(),y);v.setPadding(h,w,h,w);}
     static GradientDrawable shape(Context c,int color,int stroke){GradientDrawable g=new GradientDrawable();g.setColor(color);g.setCornerRadius(dp(c,6));if(stroke!=0)g.setStroke(dp(c,2),stroke);return g;}

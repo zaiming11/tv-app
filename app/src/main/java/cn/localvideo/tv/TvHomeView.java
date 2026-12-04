@@ -55,8 +55,8 @@ final class TvHomeView extends LinearLayout {
         super(c);setOrientation(HORIZONTAL);setFocusable(false);
         compact=c.getResources().getConfiguration().screenHeightDp<435;
         categoryWidth=TvSectionRail.width(c,compact);categoryGap=TvSectionRail.gap(compact);
-        LinearLayout sidebar=new LinearLayout(c);sidebar.setOrientation(VERTICAL);sidebar.setBackground(shape(c,PANEL,0));pad(sidebar,8,6);
-        categoryHeading=text(c,"影片分类",compact?15:18,MUTED,true);pad(categoryHeading,8,4);sidebar.addView(categoryHeading,-1,-2);
+        LinearLayout sidebar=new LinearLayout(c);sidebar.setOrientation(VERTICAL);sidebar.setBackground(railSurface(c));pad(sidebar,8,8);
+        categoryHeading=text(c,"影片分类",compact?15:18,MUTED,true);pad(categoryHeading,8,6);sidebar.addView(categoryHeading,-1,-2);
         categoryScroll=scroller(c);categoryList=new LinearLayout(c);categoryList.setOrientation(VERTICAL);
         categoryScroll.addView(categoryList,new ScrollView.LayoutParams(-1,-2));sidebar.addView(categoryScroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout.LayoutParams sideSize=new LinearLayout.LayoutParams(dp(c,categoryWidth),-1);sideSize.rightMargin=dp(c,categoryGap);addView(sidebar,sideSize);
@@ -109,8 +109,8 @@ final class TvHomeView extends LinearLayout {
         for(int i=0;i<items.size();i++){
             int index=i;Card item=items.get(i);if(item.active)activeCategory=index;
             TextView label=button(c,item.title);label.setTextSize(compact?16:19);label.setMaxLines(2);label.setEllipsize(TextUtils.TruncateAt.END);
-            label.setGravity(Gravity.CENTER_VERTICAL|Gravity.LEFT);pad(label,10,0);label.setSelected(item.active);style(label,item.active);
-            label.setOnFocusChangeListener((v,hasFocus)->{style(label,item.active);if(hasFocus)focus=CATEGORIES*1000+index;});
+            label.setGravity(Gravity.CENTER_VERTICAL|Gravity.LEFT);pad(label,10,0);label.setSelected(item.active);navStyle(label,item.active);
+            label.setOnFocusChangeListener((v,hasFocus)->{navStyle(label,item.active);if(hasFocus)focus=CATEGORIES*1000+index;});
             label.setOnClickListener(v->{focus=CATEGORIES*1000+index;item.action.run();});
             label.setOnKeyListener((v,key,event)->{
                 if(key==KeyEvent.KEYCODE_DPAD_CENTER||key==KeyEvent.KEYCODE_ENTER||key==KeyEvent.KEYCODE_NUMPAD_ENTER){if(event.getAction()==KeyEvent.ACTION_UP)v.performClick();return true;}

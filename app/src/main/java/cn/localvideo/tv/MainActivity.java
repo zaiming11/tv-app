@@ -23,20 +23,20 @@ import static cn.localvideo.tv.Library.*;
 import static cn.localvideo.tv.Ui.*;
 
 public final class MainActivity extends Activity {
-    private static final String[] TABS={"本机视频","文件夹与 U 盘","观看记录"};
+    private static final String[] TABS={"本机视频","文件夹与 U 盘","观看记录","本机缓存"};
     static final int MANAGE_HISTORY=RESULT_FIRST_USER;
     private static final int ACCESS=4, TREE=5, FILE=6, WATCH=7;
     private final ExecutorService io=Executors.newSingleThreadExecutor();
     private final ArrayList<String> path=new ArrayList<>(), names=new ArrayList<>();
     private TvSectionRail locations;private Runnable leaveLocations;
-    private final String[] anchors=new String[3];
+    private final String[] anchors=new String[TABS.length];
     private final ArrayList<Row> rows=new ArrayList<>();
     private ArrayList<Row> catalog; private boolean asked=false;
     private TextView heading, caption; private ListView list; private BaseAdapter adapter;
     private History history; private int tab=0, version=0;
 
     @Override public void onCreate(Bundle state){super.onCreate(state);fullscreen(this); history=new History(this);
-        if(state!=null){tab=state.getInt("tab");path.addAll(state.getStringArrayList("path"));names.addAll(state.getStringArrayList("names"));String[] a=state.getStringArray("anchors");if(a!=null)System.arraycopy(a,0,anchors,0,3);asked=state.getBoolean("asked");}
+        if(state!=null){tab=state.getInt("tab");path.addAll(state.getStringArrayList("path"));names.addAll(state.getStringArrayList("names"));String[] a=state.getStringArray("anchors");if(a!=null)System.arraycopy(a,0,anchors,0,Math.min(a.length,anchors.length));asked=state.getBoolean("asked");}
         LinearLayout page=new LinearLayout(this);page.setOrientation(1);page.setBackgroundColor(BG);pad(page,30,17);setContentView(page);
         LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);page.addView(top,-1,dp(this,52));
         ImageView logo=new ImageView(this);logo.setImageResource(R.drawable.icon);top.addView(logo,dp(this,34),dp(this,34));
@@ -87,14 +87,19 @@ public final class MainActivity extends Activity {
         ArrayList<TvSectionRail.Node> nodes=new ArrayList<>();
         nodes.add(new TvSectionRail.Node("全部视频",()->chooseLocation(0)));
         nodes.add(new TvSectionRail.Node("观看记录",()->chooseLocation(2)));
+        nodes.add(new TvSectionRail.Node("本机缓存",()->chooseLocation(3)));
         nodes.add(new TvSectionRail.Node("文件夹与 U 盘",()->chooseFolderLevel(0)));
         for(int i=0;i<names.size();i++){int depth=i+1;nodes.add(new TvSectionRail.Node(names.get(i),depth,()->chooseFolderLevel(depth)));}
-        locations.render(nodes,tab==0?0:tab==2?1:2+path.size(),leaveLocations,this::focusList);
+        locations.render(nodes,tab==0?0:tab==2?1:tab==3?2:3+path.size(),leaveLocations,this::focusList);
     }
     private void render(boolean focus){
         final int generation=++version,section=tab;final String folder=path.isEmpty()?null:path.get(path.size()-1);
         renderLocations();heading.setText(tab==1&&folder!=null?names.get(names.size()-1):TABS[tab]);
         final ArrayList<Row> result=new ArrayList<>();
+        if(tab==3){
+            for(EpisodeCache.Saved saved:EpisodeCache.saved(this))result.add(cmd("cached:"+saved.key,saved.name,"离线播放"));
+            show(result,result.isEmpty()?"播放点播时，按下载图标缓存本集。":"选择一集即可离线观看。",focus);return;
+        }
         if(tab==2){for(History.Entry e:history.all())result.add(new Row(FILM,e.name,e.detail(),e.uri));boolean empty=result.isEmpty();if(empty)result.add(cmd("library","去本机视频","选一部影片开始观看"));else result.add(0,cmd("manage_history","管理观看记录","批量删除或一键清空"));show(result,empty?"看过的影片会出现在这里。":"最近观看的影片排在前面。",focus);return;}
         if(tab==0){
             for(History.Entry e:history.all())if(!e.done&&e.position>0){result.add(new Row(FILM,"继续观看 · "+e.name,e.detail(),e.uri));break;}
@@ -120,7 +125,15 @@ public final class MainActivity extends Activity {
     }
     private void libraryRows(ArrayList<Row> result,boolean focus){result.addAll(catalog);result.add(cmd("browse","浏览文件夹与 U 盘","查找尚未被系统收录的影片"));result.add(cmd("refresh","刷新影库","重新读取本机影片"));show(result,catalog.isEmpty()?"还没有找到影片。插入 U 盘，或打开视频所在的文件夹。":"共 "+catalog.size()+" 部本机影片  ·  按片名排列",focus);}
     private void show(ArrayList<Row> data,String msg,boolean focus){rows.clear();rows.addAll(data);caption.setText(msg);adapter.notifyDataSetChanged();int at=0;for(int i=0;i<rows.size();i++)if(rows.get(i).id.equals(anchors[tab])){at=i;break;}if(focus)focusList();list.setSelection(at);}
-    private void open(Row r){remember();if(r.type==FILM){History.Entry e=history.get(r.id);play(r.id,e==null?r.name:e.name);return;}
+    private void open(Row r){
+        remember();
+        if(r.id.startsWith("cached:")){
+            String key=r.id.substring(7);java.io.File file=EpisodeCache.ready(this,key);
+            if(file==null){render(true);return;}
+            startActivityForResult(new Intent(this,PlayerActivity.class).putExtra("uri",Uri.fromFile(file).toString())
+                .putExtra("name",r.name).putExtra("key",key).putExtra("source","本机缓存"),WATCH);return;
+        }
+        if(r.type==FILM){History.Entry e=history.get(r.id);play(r.id,e==null?r.name:e.name);return;}
         if(r.type==FOLDER){path.add(r.id);names.add(r.name);anchors[1]=null;render(true);return;}
         switch(r.id){case "manage_history":setResult(MANAGE_HISTORY);finish();break;case "library":switchTo(0,true);break;case "browse":switchTo(1,true);break;case "refresh":catalog=null;render(true);break;case "up":onBackPressed();break;
             case "access":if(Build.VERSION.SDK_INT>=23){if(asked&&!shouldShowRequestPermissionRationale(permission())){new AlertDialog.Builder(this).setTitle("允许读取视频").setMessage("可以在应用设置的「权限」里允许读取视频，也可以不授权，直接选择文件。").setPositiveButton("应用设置",(d,w)->{try{startActivityForResult(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())),ACCESS);}catch(ActivityNotFoundException ex){notice("此机顶盒没有应用设置入口");}}).setNegativeButton("选择文件",(d,w)->picker(false)).show();}else{asked=true;requestPermissions(new String[]{permission()},ACCESS);}}break;

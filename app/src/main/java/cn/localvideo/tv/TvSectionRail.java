@@ -31,8 +31,8 @@ final class TvSectionRail extends LinearLayout {
         LayoutParams size=new LayoutParams(dp(c,width(c,compact)),-1);size.rightMargin=dp(c,gap(compact));return size;}
     TvSectionRail(Context c,String title){
         super(c);compact=c.getResources().getConfiguration().screenHeightDp<435;
-        setOrientation(VERTICAL);setBackground(shape(c,PANEL,0));pad(this,8,6);
-        TextView heading=text(c,title,compact?15:18,MUTED,true);pad(heading,8,4);addView(heading,-1,-2);
+        setOrientation(VERTICAL);setBackground(railSurface(c));pad(this,8,8);
+        TextView heading=text(c,title,compact?15:18,MUTED,true);pad(heading,8,6);addView(heading,-1,-2);
         scroll=new ScrollView(c);scroll.setFocusable(false);scroll.setVerticalScrollBarEnabled(false);
         rows=new LinearLayout(c);rows.setOrientation(VERTICAL);scroll.addView(rows,new ScrollView.LayoutParams(-1,-2));
         addView(scroll,new LayoutParams(-1,0,1));
@@ -43,7 +43,8 @@ final class TvSectionRail extends LinearLayout {
             final int index=i;Node node=nodes.get(i);TextView label=button(c,node.title);
             label.setTextSize(compact?16:19);label.setMaxLines(2);label.setEllipsize(TextUtils.TruncateAt.END);
             label.setGravity(Gravity.CENTER_VERTICAL|Gravity.LEFT);label.setPadding(dp(c,10+Math.min(node.depth,3)*8),0,dp(c,6),0);
-            label.setSelected(i==active);style(label,i==active);
+            label.setSelected(i==active);navStyle(label,i==active);
+            label.setOnFocusChangeListener((v,f)->navStyle(label,label.isSelected()));
             label.setOnClickListener(v->node.open.run());
             label.setOnKeyListener((v,key,event)->{
                 if(key==KeyEvent.KEYCODE_DPAD_CENTER||key==KeyEvent.KEYCODE_ENTER||key==KeyEvent.KEYCODE_NUMPAD_ENTER){if(event.getAction()==KeyEvent.ACTION_UP)v.performClick();return true;}
