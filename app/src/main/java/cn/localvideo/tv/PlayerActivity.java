@@ -9,6 +9,7 @@ import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.drawable.StateListDrawable;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
 import java.io.File;
@@ -32,7 +33,12 @@ import static cn.localvideo.tv.Ui.*;
 
 /** TV remote shortcuts and touch controls share the same playback state. */
 public final class PlayerActivity extends Activity {
-    private VideoView video; private LinearLayout panel; private TextView title,status,clock,center;
+    private PlaybackOptions.NativeVideo video; private LinearLayout panel;
+    private PlaybackOptions.TapArea tapArea;
+    private PlaybackOptions.Status fullscreenStatus;
+    private TextView speedAction,fillAction;
+    private float playbackRate=1f;
+    private boolean fillScreen; private TextView title,status,clock,center;
     private ProgressBar bar; private SeekBar touchProgress; private LinearLayout touchControls;
     private TextView keys,touchToggle,touchBackwards,touchForwards;
     private TextView swipeHint;
@@ -83,7 +89,7 @@ public final class PlayerActivity extends Activity {
                 if(!buffering)playbackStarted();
             }
             if(wantPlay&&!seekPending&&(!started||!live||lastFramePosition>0)&&elapsed-lastPositionChange>waitMillis()){problem("缓冲超时");return;}
-            if(!dragging&&!swipeSeeking&&!toolbarFocused&&!buffering&&wantPlay&&video.isPlaying()&&elapsed>hideAt)panel.setVisibility(View.GONE);
+            if(!dragging&&!swipeSeeking&&!toolbarFocused&&(dialog==null||!dialog.isShowing())&&!buffering&&wantPlay&&video.isPlaying()&&elapsed>hideAt)panel.setVisibility(View.GONE);
             if(video.isPlaying()&&elapsed-lastWrite>5000)save();
         }
         handler.postDelayed(this,400);
@@ -124,19 +130,25 @@ public final class PlayerActivity extends Activity {
         UiModeManager modes=(UiModeManager)getSystemService(UI_MODE_SERVICE);PackageManager pm=getPackageManager();
         touchMode=pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)&&!pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
             &&(modes==null||modes.getCurrentModeType()!=Configuration.UI_MODE_TYPE_TELEVISION);
+        if(state!=null){playbackRate=state.getFloat("rate",1f);fillScreen=state.getBoolean("fill");}
         frame=new FrameLayout(this);frame.setBackgroundColor(Color.BLACK);frame.setFocusableInTouchMode(true);
-        video=new VideoView(this);video.setFocusable(false);frame.addView(video,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
-        View tapArea=new View(this);tapArea.setContentDescription(liveQueue!=null?"轻点选择频道，上下滑动换台":"显示或隐藏播放控制");
-        tapArea.setOnClickListener(v->{if(liveQueue!=null)toggleChannels();else tapVideo();});
+        video=new PlaybackOptions.NativeVideo(this);video.fill(fillScreen);video.setFocusable(false);frame.addView(video,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
+        tapArea=new PlaybackOptions.TapArea(this);tapArea.setContentDescription(liveQueue!=null?"轻点选择频道，上下滑动换台":"显示或隐藏播放控制");
+        tapArea.setOnClickListener(v->{
+            if(tapArea.takeTopTap()){fullscreenStatus.show();return;}
+            if(liveQueue!=null)toggleChannels();else tapVideo();
+        });
         if(liveQueue!=null)bindLiveSwipe(tapArea);
         tapArea.setFocusable(false);frame.addView(tapArea,new FrameLayout.LayoutParams(-1,-1));
         // Keep the surface centered in the display; only the controls avoid the camera cutout.
         FrameLayout controls=new FrameLayout(this);frame.addView(controls,new FrameLayout.LayoutParams(-1,-1));
         if(touchMode&&android.os.Build.VERSION.SDK_INT>=28)allowPhoneCutout(controls);
+        fullscreenStatus=new PlaybackOptions.Status(this,controls,handler,12);
         setContentView(frame);frame.requestFocus();
         boolean compact=getResources().getConfiguration().screenHeightDp<435;
         center=text(this,"正在打开影片…",24,INK,true);center.setGravity(Gravity.CENTER);center.setBackground(shape(this,0xe0202e35,0));pad(center,20,12);controls.addView(center,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
-        panel=new LinearLayout(this);panel.setOrientation(1);pad(panel,compact?19:36,compact?9:14);panel.setBackgroundColor(0xf3101a22);panel.setClickable(true);panel.setFocusable(false);
+        panel=new LinearLayout(this);panel.setOrientation(1);pad(panel,compact?19:36,compact?9:14);if(touchMode)panel.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0x08000000,0x90000000,0xe9000000}));
+        else panel.setBackgroundColor(0xf3101a22);panel.setClickable(true);panel.setFocusable(false);
         controls.addView(panel,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
         title=text(this,name,compact?20:24,INK,true);title.setSingleLine();title.setEllipsize(TextUtils.TruncateAt.END);panel.addView(title);
         LinearLayout line=new LinearLayout(this);line.setGravity(Gravity.CENTER_VERTICAL);panel.addView(line,-1,dp(this,compact?27:36));
@@ -154,11 +166,12 @@ public final class PlayerActivity extends Activity {
         keys=text(this,live?"确定  暂停 / 播放     ·     返回  频道列表":"确定  暂停 / 播放     ·     左右  快退 / 快进 10 秒     ·     返回  选片",16,MUTED,false);
         keys.setPadding(0,dp(this,7),0,0);panel.addView(keys);
         touchControls=new LinearLayout(this);touchControls.setGravity(Gravity.CENTER_VERTICAL);panel.addView(touchControls,-1,dp(this,48));
-        touchButton(live?"返回频道":"返回选片",this::finish,false);
-        if(!live)touchBackwards=touchButton("快退 10 秒",()->skip(-10000),false);
         touchToggle=touchButton(liveQueue==null?"暂停":"频道",()->{if(liveQueue!=null)toggleChannels();else if(ready&&!terminal)playback(!wantPlay);},true);
-        if(!live)touchForwards=touchButton("快进 10 秒",()->skip(10000),false);
-        else if(liveQueue!=null){touchButton("上一台",()->changeChannel(-1),false);touchButton("下一台",()->changeChannel(1),false);touchButton("设置",this::toggleLiveOptions,false);}
+        if(!live){
+            touchBackwards=touchButton("退 10 秒",()->skip(-10000),false);touchBackwards.setContentDescription("快退 10 秒");
+            touchForwards=touchButton("进 10 秒",()->skip(10000),false);touchForwards.setContentDescription("快进 10 秒");
+        }else if(liveQueue!=null){touchButton("上一台",()->changeChannel(-1),false);touchButton("下一台",()->changeChannel(1),false);touchButton("设置",this::toggleLiveOptions,false);}
+        touchButton("返回",this::finish,false);
         if(touchMode&&!live){
             tapArea.setContentDescription("轻点显示或隐藏播放控制；左侧上下滑调亮度，右侧上下滑调音量，左右滑调进度");
             keys.setText("左侧上下滑：亮度   ·   右侧上下滑：音量   ·   左右滑：进度");
@@ -177,7 +190,7 @@ public final class PlayerActivity extends Activity {
             digitFrame.setMargins(0,dp(this,24),dp(this,30),0);controls.addView(numberBadge,digitFrame);
             liveOverlay=new LiveOverlay(this);controls.addView(liveOverlay,new FrameLayout.LayoutParams(-1,-1));
         }
-        if(liveQueue!=null||online)createActions(compact,online);
+        createActions(compact,online);
         syncControls();
         video.setOnPreparedListener(mp->{
             if(!active||terminal)return;
@@ -185,7 +198,7 @@ public final class PlayerActivity extends Activity {
             bar.setMax(Math.max(1,duration));touchProgress.setMax(Math.max(1,duration));
             if(offset>0&&duration>0)seek(Math.min(offset,duration-1));
             lastFramePosition=position();lastPositionChange=SystemClock.uptimeMillis();
-            if(wantPlay)video.start();else handler.removeCallbacks(timeout);
+            if(wantPlay)startAtRate();else handler.removeCallbacks(timeout);
             update();reveal();
         });
         if(android.os.Build.VERSION.SDK_INT>=21)video.setOnInfoListener((mp,what,extra)->{
@@ -306,7 +319,10 @@ public final class PlayerActivity extends Activity {
     private void createActions(boolean compact,boolean online){
         actions=new LinearLayout(this);actions.setGravity(Gravity.CENTER_VERTICAL|Gravity.END);
         LinearLayout.LayoutParams row=new LinearLayout.LayoutParams(-1,dp(this,48));row.topMargin=dp(this,6);
-        panel.addView(actions,panel.indexOfChild(keys),row);
+        HorizontalScrollView actionScroll=new HorizontalScrollView(this);
+        actionScroll.setFillViewport(true);actionScroll.setFocusable(false);actionScroll.setHorizontalScrollBarEnabled(false);
+        actionScroll.addView(actions,new FrameLayout.LayoutParams(-2,-1));
+        panel.addView(actionScroll,panel.indexOfChild(keys),row);
         if(playlist!=null&&playlist.labels.size()>1){
             previousEpisode=tool("上一集",compact,()->selectEpisode(episodeIndex-1));
             episodePicker=tool("选集",compact,this::showEpisodes);
@@ -320,6 +336,8 @@ public final class PlayerActivity extends Activity {
             cacheAction=new PlaybackIcon(this);addAction(cacheAction,52);
             cacheAction.setOnClickListener(v->openCache());
         }
+        if(!live&&android.os.Build.VERSION.SDK_INT>=23)speedAction=tool("倍速 1×",compact,this::chooseSpeed);
+        fillAction=tool("铺满",compact,()->setFill(!fillScreen));syncViewingTools();
         actionHint=text(this,"",compact?14:16,MUTED,false);actionHint.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
         actionHint.setSingleLine();actionHint.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams hintSize=new LinearLayout.LayoutParams(-1,-2);hintSize.topMargin=dp(this,5);
@@ -328,7 +346,7 @@ public final class PlayerActivity extends Activity {
         updateCacheAction();
     }
     private TextView tool(String label,boolean compact,Runnable click){
-        TextView button=Ui.button(this,label);button.setTextSize(compact?15:17);button.setGravity(Gravity.CENTER);
+        TextView button=Ui.button(this,label);button.setTextSize(compact?14:16);button.setGravity(Gravity.CENTER);
         pad(button,compact?8:12,0);button.setSingleLine();
         addAction(button,compact?68:88);button.setOnClickListener(v->click.run());return button;
     }
@@ -379,12 +397,11 @@ public final class PlayerActivity extends Activity {
             boolean show=hasLines();if(!show&&lineAction.hasFocus()){toolbarFocused=false;frame.requestFocus();}
             lineAction.setVisibility(show?View.VISIBLE:View.GONE);
         }
-        if(cacheAction==null){actions.setVisibility(lineAction!=null&&hasLines()?View.VISIBLE:View.GONE);return;}
+        if(cacheAction==null)return;
         EpisodeCache.Task task=EpisodeCache.running(key);boolean cached=EpisodeCache.ready(this,key)!=null;
         boolean supported=ready&&!cacheRoute&&!EpisodeCache.readSource(uri).isEmpty();
         boolean show=cached||task!=null||vodRoutes!=null;
         cacheAction.setVisibility(show?View.VISIBLE:View.GONE);
-        actions.setVisibility(show||episodePicker!=null||hasLines()?View.VISIBLE:View.GONE);
         int percent=task==null||task.total<=0?0:(int)(100L*task.received/task.total);
         String hint=task!=null?(task.cancel?"正在取消缓存…":task.total<=0?"正在连接片源…  ·  按确定取消":"缓存 "+Math.min(99,percent)+"%  ·  按确定取消"):
             cached?"本集已缓存":supported?"缓存本集 · 仅 Wi-Fi":ready?"当前线路不支持缓存":"播放就绪后可检查缓存";
@@ -450,9 +467,30 @@ public final class PlayerActivity extends Activity {
         bar.setVisibility(!live&&!touchMode?View.VISIBLE:View.GONE);keys.setVisibility(!touchMode||swipeHint!=null?View.VISIBLE:View.GONE);
         touchControls.setVisibility(touchMode?View.VISIBLE:View.GONE);touchProgress.setVisibility(touchMode&&!live?View.VISIBLE:View.GONE);
         touchProgress.setEnabled(canSeek());enable(touchToggle,liveQueue!=null||ready&&!terminal);enable(touchBackwards,canSeek());enable(touchForwards,canSeek());
-        touchToggle.setText(liveQueue!=null?"频道":wantPlay?"暂停":"播放");updateCacheAction();
+        touchToggle.setText(liveQueue!=null?"频道":wantPlay?"暂停":"播放");syncViewingTools();updateCacheAction();
     }
     private static void enable(View v,boolean enabled){if(v!=null){v.setEnabled(enabled);v.setAlpha(enabled?1f:.52f);}}
+    private void syncViewingTools(){
+        if(fillAction!=null){fillAction.setText(fillScreen?"原比例":"铺满");
+            fillAction.setContentDescription(fillScreen?"铺满已开启，恢复原比例":"拉伸画面，铺满全屏");}
+        if(speedAction!=null){speedAction.setText("倍速 "+PlaybackOptions.rateLabel(playbackRate));enable(speedAction,ready&&!terminal);}
+    }
+    private void setFill(boolean enabled){fillScreen=enabled;video.fill(enabled);syncViewingTools();reveal();}
+    private void chooseSpeed(){
+        if(!ready||live||terminal)return;
+        clearVodSwipe();reveal();
+        dialog=PlaybackOptions.chooseRate(this,playbackRate,rate->{
+            if(wantPlay&&!video.rate(rate)){Toast.makeText(this,"当前线路不支持此倍速",Toast.LENGTH_SHORT).show();return;}
+            playbackRate=rate;syncViewingTools();reveal();
+        });
+        dialog.setOnDismissListener(d->reveal());
+    }
+    private void startAtRate(){
+        video.start();
+        if(!live&&!video.rate(playbackRate)){
+            playbackRate=1f;video.rate(1f);syncViewingTools();Toast.makeText(this,"当前线路不支持此倍速，已恢复原速",Toast.LENGTH_SHORT).show();
+        }
+    }
     private void tapVideo(){
         if(terminal)return;
         if(!touchMode){touchMode=true;syncControls();reveal();return;}
@@ -463,7 +501,7 @@ public final class PlayerActivity extends Activity {
     private void reveal(){panel.setVisibility(View.VISIBLE);hideAt=SystemClock.uptimeMillis()+4500;}
     private void playback(boolean play){
         wantPlay=play;lastPositionChange=SystemClock.uptimeMillis();
-        if(play){video.start();armTimeout();}else{buffering=false;handler.removeCallbacks(timeout);video.pause();save();}
+        if(play){startAtRate();armTimeout();}else{buffering=false;handler.removeCallbacks(timeout);video.pause();save();}
         update();reveal();
     }
     @Override public boolean dispatchKeyEvent(KeyEvent e){int key=e.getKeyCode();boolean toggle=key==23||key==KeyEvent.KEYCODE_ENTER||key==KeyEvent.KEYCODE_NUMPAD_ENTER||key==KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE||key==KeyEvent.KEYCODE_SPACE;
@@ -667,7 +705,7 @@ public final class PlayerActivity extends Activity {
     private void toggleLiveOptions(){
         clearChannelNumber();exitLiveAt=0;
         if(liveOverlay.kind()==LiveOverlay.OPTIONS){liveOverlay.close();return;}
-        liveOverlay.open(LiveOverlay.OPTIONS,"直播设置","设置","选项","← → 换列    ·    确定应用    ·    返回收起",Arrays.asList("线路选择","连接超时","换台设置"),0,section->{
+        liveOverlay.open(LiveOverlay.OPTIONS,"直播设置","设置","选项","← → 换列    ·    确定应用    ·    返回收起",Arrays.asList("线路选择","连接超时","换台设置","画面比例"),0,section->{
             if(section==0){
                 ArrayList<String> lines=new ArrayList<>();int count=liveQueue.channels.get(liveIndex).lines.size();
                 for(int i=0;i<count;i++)lines.add("线路 "+(i+1));
@@ -678,6 +716,7 @@ public final class PlayerActivity extends Activity {
                 for(int i=0;i<TIMEOUTS.length;i++){values.add(TIMEOUTS[i]+" 秒");if(TIMEOUTS[i]==liveTimeout)chosen=i;}
                 return new LiveOverlay.Page(values,chosen,i->{liveTimeout=TIMEOUTS[i];livePrefs.edit().putInt("liveConnectSeconds",liveTimeout).apply();liveOverlay.refreshItems();});
             }
+            if(section==3)return new LiveOverlay.Page(Arrays.asList("原比例","铺满全屏（拉伸）"),fillScreen?1:0,i->{setFill(i==1);liveOverlay.refreshItems();});
             return new LiveOverlay.Page(Arrays.asList("换台方向："+(reverseChannel?"反转":"默认"),"跨分组换台："+(crossGroup?"开":"关")),-1,i->{
                 if(i==0){reverseChannel=!reverseChannel;livePrefs.edit().putBoolean("liveReverseChannel",reverseChannel).apply();}
                 else{crossGroup=!crossGroup;livePrefs.edit().putBoolean("liveCrossGroup",crossGroup).apply();}
@@ -696,8 +735,8 @@ public final class PlayerActivity extends Activity {
         super.onBackPressed();
     }
     @Override protected void onResume(){super.onResume();if(uri==null&&vodRoutes==null)return;active=true;if(!terminal)load(false);}
-    @Override protected void onPause(){active=false;clearChannelNumber();clearVodSwipe();exitLiveAt=0;tuneGeneration++;if(tuning!=null)tuning.cancel(true);handler.removeCallbacksAndMessages(null);if(ready){video.pause();save();}ready=false;video.stopPlayback();screen(false);super.onPause();}
-    @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putInt("offset",ready?position():offset);b.putBoolean("play",wantPlay);b.putInt("liveIndex",liveIndex);b.putInt("liveLine",liveLine);b.putInt("vodLine",vodLine);b.putInt("episodeIndex",episodeIndex);b.putBoolean("cacheRoute",cacheRoute);}
+    @Override protected void onPause(){active=false;if(fullscreenStatus!=null)fullscreenStatus.clear();clearChannelNumber();clearVodSwipe();exitLiveAt=0;tuneGeneration++;if(tuning!=null)tuning.cancel(true);handler.removeCallbacksAndMessages(null);if(ready){video.pause();save();}ready=false;video.stopPlayback();screen(false);super.onPause();}
+    @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putInt("offset",ready?position():offset);b.putBoolean("play",wantPlay);b.putInt("liveIndex",liveIndex);b.putInt("liveLine",liveLine);b.putInt("vodLine",vodLine);b.putInt("episodeIndex",episodeIndex);b.putBoolean("cacheRoute",cacheRoute);b.putFloat("rate",playbackRate);b.putBoolean("fill",fillScreen);}
     @Override protected void onDestroy(){if(tuner!=null)tuner.shutdownNow();if(liveQueue!=null&&isFinishing())TvLive.close(liveQueue.id);if(playlist!=null&&isFinishing())VodRoutes.close(playlist.id);handler.removeCallbacksAndMessages(null);if(dialog!=null)dialog.dismiss();super.onDestroy();}
     @Override public void onWindowFocusChanged(boolean f){super.onWindowFocusChanged(f);if(f)fullscreen(this);}
 }

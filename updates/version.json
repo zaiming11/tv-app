@@ -3,13 +3,13 @@
   "platforms": {
     "androidTv": {
       "packageName": "cn.localvideo.tv",
-      "version": "1.0.14",
-      "versionCode": 15,
+      "version": "1.0.15",
+      "versionCode": 16,
       "file": "LivingRoomCinema-TV.apk",
-      "size": 1787972,
-      "sha256": "642b366dd8acf4b94e4747636066389733f99c9af7beba00876ae25ec2c25740",
-      "downloadUrl": "https://github.com/zaiming11/tv-app/releases/download/v1.0.14/LivingRoomCinema-TV.apk",
-      "notes": "新增应用内更新提醒：默认在启动时和前台每 30 分钟检查，播放时不弹窗。发现新版时显示更新说明，可选择更新、忽略此版本或 24 小时后提醒；下载和安装需手动确认。"
+      "size": 1792068,
+      "sha256": "1d9fca043e90b5c0bf7c21236eb13efac46d681281ab0179a6286be04d5e34f4",
+      "downloadUrl": "https://github.com/zaiming11/tv-app/releases/download/v1.0.15/LivingRoomCinema-TV.apk",
+      "notes": "点播和本地视频新增 0.5×–2× 倍速。全屏可选择「铺满」拉伸显示完整画面、不裁切，或切回「原比例」。全屏顶部可查看时间和设备支持的电量。优化播放操作栏与遥控器操作。本版包含应用内更新提醒，可选择更新、忽略或稍后提醒。"
     }
   }
 }
